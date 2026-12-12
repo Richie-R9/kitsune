@@ -677,8 +677,11 @@ SCRIPTING = _scripting(os.environ.get("KITSUNE_SCRIPTING"))
 
 
 def _helpers_directory(value: str | None) -> str | None:
-    """KITSUNE_HOME/helpers, which scripts load site helpers from (#743), unless KITSUNE_HELPERS=0."""
-    normalized = (value or "1").strip() or "1"
+    """KITSUNE_HOME/helpers, which scripts load site helpers from (#743), with KITSUNE_HELPERS=1.
+
+    Off by default: a helper is code a later script runs without showing it, so the user opts in.
+    """
+    normalized = (value or "0").strip() or "0"
     if normalized not in {"0", "1"}:
         raise ValueError(f"KITSUNE_HELPERS must be 0 or 1, not {value!r}")
     return os.path.join(bridge_control.DATA_DIR, "helpers") if normalized == "1" else None

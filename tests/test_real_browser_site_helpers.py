@@ -50,7 +50,9 @@ class RealBrowserSiteHelperTests(harness.RealBrowserTestCase):
         self.addCleanup(shutil.rmtree, self.helpers, ignore_errors=True)
 
     async def scenario(self, run, **env):
-        env = {**self.bridge.env, "KITSUNE_SCRIPTING": "1", "KITSUNE_OWNER_ID": "site-helpers", **env}
+        env = {**self.bridge.env, "KITSUNE_SCRIPTING": "1", "KITSUNE_OWNER_ID": "site-helpers",
+               "KITSUNE_HELPERS": "1", **env}
+        env = {key: value for key, value in env.items() if value is not None}
         params = StdioServerParameters(command=sys.executable, args=["-m", "kitsune.server"], env=env)
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
@@ -104,14 +106,16 @@ class RealBrowserSiteHelperTests(harness.RealBrowserTestCase):
                           "RuntimeError: site changed", failed["output"])
         self.run_scenario(run)
 
-    def test_zero_turns_off_loading_and_the_hint(self):
+    def test_a_saved_helper_is_neither_loaded_nor_named_unless_the_user_turned_helpers_on(self):
         async def run(script, opened):
-            self.helpers.mkdir()
+            self.helpers.mkdir(exist_ok=True)
             (self.helpers / "localhost.py").write_text(HELPER, encoding="utf-8")
             off = await script(f"browser.tab({opened['result']}).info()\nhelpers.localhost")
-            self.assertIn("Site helpers are off (KITSUNE_HELPERS=0)", off["output"])
+            self.assertIn("Site helpers are off; the user turns them on with KITSUNE_HELPERS=1", off["output"])
             self.assertNotIn("helpers", off)
-        self.run_scenario(run, KITSUNE_HELPERS="0")
+        for setting in (None, "0"):  # unset is off
+            with self.subTest(setting=setting):
+                self.run_scenario(run, KITSUNE_HELPERS=setting)
 
 
 if __name__ == "__main__":

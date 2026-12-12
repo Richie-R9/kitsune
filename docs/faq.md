@@ -46,9 +46,10 @@ into a **Kitsune** tab group ([Agent tab groups](your-tabs.md#agent-tab-groups))
 
 ## Can the agent reuse what it worked out on a site?
 
-Yes, when you ask it to: it can save Python for a site as `~/.kitsune/helpers/<domain>.py`, and
-later scripts on that site call it. The first result on that site names the helper. Helpers run
-as local Python, so review them ([Site helpers](python-api.md#site-helpers)).
+Yes, once you turn site helpers on (`KITSUNE_HELPERS=1`; off by default) and ask it to: it can
+save Python for a site as `~/.kitsune/helpers/<domain>.py`, and later scripts on that site call
+it. The first result on that site names the helper. Helpers run as local Python that a script
+does not show, so review the files ([Site helpers](python-api.md#site-helpers)).
 
 ## How do I approve a held action?
 

@@ -3,7 +3,8 @@
 A helpers directory (KITSUNE_HOME/helpers) holds <domain>.py, e.g. example.com.py, and optional
 <domain>.md notes. Kitsune does not create it. A script gets the modules under one name, helpers
 (SiteHelpers); a result names the helpers of its tabs' domains once per MCP session (hint).
-Helpers are local Python with the same trust as scripts: nothing checks or sandboxes them.
+Helpers are local Python with the same trust as scripts: nothing checks or sandboxes them, and
+a script runs one without showing its code. So they are off unless the user sets KITSUNE_HELPERS=1.
 """
 import ast
 import os
@@ -14,6 +15,9 @@ import time
 import traceback
 import types
 from urllib.parse import urlsplit
+
+# What a script that reaches for helpers is told while they are off; only the user turns them on.
+OFF = "Site helpers are off; the user turns them on with KITSUNE_HELPERS=1 in the MCP client's environment"
 
 
 def attribute(domain: str) -> str:
@@ -110,7 +114,7 @@ class SiteHelpers:
     browser as arguments, e.g. def search(tab, query): ...; keep notes in <domain>.md. Helpers run
     as local Python with the same trust as scripts, and a page can talk an agent into saving bad
     code: read a helper before relying on it. Sites change, so a helper may no longer work.
-    KITSUNE_HELPERS=0 turns them off.
+    Off unless the user set KITSUNE_HELPERS=1.
     """
 
     def __init__(self, directory: str | None):
@@ -120,7 +124,7 @@ class SiteHelpers:
 
     def __repr__(self):
         if self.directory is None:
-            return "<site helpers off>"
+            return f"<{OFF}>"
         names = sorted(attribute(domain) for domain in available(self.directory))
         return f"<site helpers in {self.directory}: {', '.join(names) or 'none'}>"
 
@@ -128,7 +132,7 @@ class SiteHelpers:
         if name.startswith("_"):
             raise AttributeError(name)
         if self.directory is None:
-            raise AttributeError("Site helpers are off (KITSUNE_HELPERS=0)")
+            raise AttributeError(OFF)
         with self._lock:
             if name not in self._modules:
                 domains = sorted(domain for domain in available(self.directory) if attribute(domain) == name)

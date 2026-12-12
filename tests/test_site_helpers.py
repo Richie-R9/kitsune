@@ -170,7 +170,9 @@ class WorkerTests(HelperDirectoryTestCase):
 
         self.save("example.com.py", SHOP)
         result = asyncio.run(script_runner.run_python("helpers.example_com", Client()))
-        self.assertIn("AttributeError: Site helpers are off (KITSUNE_HELPERS=0)", result["output"])
+        self.assertIn(f"AttributeError: {site_helpers.OFF}", result["output"])
+        self.assertIn("KITSUNE_HELPERS=1", site_helpers.OFF)
+        self.assertEqual(repr(site_helpers.SiteHelpers(None)), f"<{site_helpers.OFF}>")
 
     def test_used_tabs_get_operation_tabs_and_opened_tabs(self):
         used = {3}
@@ -211,7 +213,7 @@ print(json.dumps(asyncio.run(main())))
 
 
 class SessionHintTests(unittest.TestCase):
-    def probe(self, helpers=True, setting=None):
+    def probe(self, helpers=True, setting="1"):
         with tempfile.TemporaryDirectory() as home:
             if helpers:
                 os.mkdir(os.path.join(home, "helpers"))
@@ -244,11 +246,14 @@ class SessionHintTests(unittest.TestCase):
         self.assertEqual(probe["tabs_requests"], 4)
         self.assertIn("No site helper example_com", probe["results"][0]["output"])
 
-    def test_zero_turns_off_loading_and_the_hint(self):
-        probe = self.probe(setting="0")
-        self.assertTrue(all("helpers" not in result for result in probe["results"]))
-        self.assertEqual(probe["tabs_requests"], 4)
-        self.assertIn("Site helpers are off (KITSUNE_HELPERS=0)", probe["results"][0]["output"])
+    def test_helpers_are_off_unless_the_user_turns_them_on(self):
+        # A helper is code a later script runs without showing it, so saved files load only with 1.
+        for setting in (None, "0", ""):
+            with self.subTest(setting=setting):
+                probe = self.probe(setting=setting)
+                self.assertTrue(all("helpers" not in result for result in probe["results"]))
+                self.assertEqual(probe["tabs_requests"], 4)
+                self.assertIn(site_helpers.OFF, probe["results"][0]["output"])
 
     def test_other_values_are_refused_at_startup(self):
         for value in ("true", "2", "off"):

@@ -93,7 +93,8 @@ page.close()                                  # closes a tab a client opened
 `tab.show()` switches the user's view. Use it only when the user asks.
 
 A result's `helpers` line names Python saved for that site: run `help(helpers.<name>)` before using
-it and check what it returns. Save one (`~/.kitsune/helpers/<domain>.py`) only when the user asks.
+it and check what it returns. Save one (`~/.kitsune/helpers/<domain>.py`) only when the user asks;
+it loads only once they turned helpers on (`KITSUNE_HELPERS=1`, which `print(helpers)` reports).
 An action that started a download lists it in `downloads` (id, file name, state).
 
 ## The user's tabs
