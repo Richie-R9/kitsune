@@ -3,8 +3,8 @@
 ## Reporting a vulnerability
 
 Report it privately: open the repository's **Security** tab and choose
-[Report a vulnerability](https://github.com/junyeong-nero/kitsune/security/advisories/new).
-Please do not open a public issue for it.
+[Report a vulnerability](https://github.com/junyeong-nero/kitsune/security/advisories/new),
+or email junyeong.nero@gmail.com. Please do not open a public issue for it.
 
 Include the Kitsune version, your OS and browser, and the steps that show the problem. Never
 paste real tokens, cookies or passwords.
