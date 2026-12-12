@@ -159,9 +159,14 @@ this workflow that clients load when a browser task starts
 
 ### Site helpers
 
-Scripts can reuse Python an agent saved for a site earlier (#743). Save one module per domain in
-`~/.kitsune/helpers/` (`$KITSUNE_HOME/helpers`), with optional notes beside it. Kitsune does not
-create the directory.
+Scripts can reuse Python an agent saved for a site earlier (#743). Helpers are off by default:
+set `KITSUNE_HELPERS=1` in the MCP client's environment to turn them on. A helper is code that a
+later script runs without showing it in the call you see or approve, so turn them on only if you
+read the files. While they are off, a script that uses `helpers` fails with that setting's name,
+and no result names a helper.
+
+Save one module per domain in `~/.kitsune/helpers/` (`$KITSUNE_HOME/helpers`), with optional notes
+beside it. Kitsune does not create the directory.
 
 The tool description does not mention helpers. Once a helper exists, an agent learns about it from
 the hint in its results; before that, only from you or an agent skill. Ask the agent to save a
@@ -202,7 +207,6 @@ result = helpers.example_com.search(tab, "green tea")
   Each domain is named once per session. Without a helper for the tabs, nothing is added.
 - Helpers break when a site changes; treat them as a starting point and check the result.
 - Helpers run as local Python with the same trust as scripts ([Security](security.md)).
-  `KITSUNE_HELPERS=0` turns off loading and the hint.
 
 ## Tabs
 
