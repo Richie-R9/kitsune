@@ -1,4 +1,5 @@
-"""Navigation domains (#745): KITSUNE_ALLOWED_DOMAINS / KITSUNE_DENIED_DOMAINS on the bridge.
+"""Navigation domains (#745): KITSUNE_ALLOWED_DOMAINS / KITSUNE_DENIED_DOMAINS on the bridge, and
+the denied domains of the extension's options (#763), which the extension sends.
 
 The in-process tests patch bridge._policy. The owned-bridge tests run `python -m kitsune.bridge` in a
 temporary KITSUNE_HOME/HOME on spare ports (test_bridge_security.Bridge) with a scripted extension
@@ -85,6 +86,43 @@ class NavigationDomainPolicyTests(unittest.TestCase):
                                                         "deniedDomains": ["bank.example.com"]})
 
 
+class OptionsDeniedDomainTests(unittest.TestCase):
+    """#763: the options' list, as the extension sends it, joins the bridge's own denied domains."""
+
+    def setUp(self):
+        for patcher in (patch.dict(bridge._policy, {"allowedDomains": ["example.com"],
+                                                    "deniedDomains": ["bank.example.com"]}),
+                        patch.object(bridge, "_options_denied_domains", [])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_options_domains_are_denied_until_the_user_removes_them(self):
+        bridge._set_options_denied_domains(["*.Mail.Example.com", "bank.example.com"])
+        self.assertEqual(bridge._policy["deniedDomains"], ["bank.example.com", "mail.example.com"])
+        self.assertEqual(bridge._bridge_denied_domains(), ["bank.example.com"], "the extension gets only the bridge's own")
+        error = bridge._navigation_domain_error("navigate", {"url": "https://app.mail.example.com/"})
+        self.assertEqual(error["code"], "domain_not_allowed", "an options entry denies a domain inside the allowed list")
+        self.assertEqual(error["state"]["deniedDomains"], ["bank.example.com", "mail.example.com"])
+        self.assertIn("Kitsune's options", error["hint"])
+        # An agent's list must keep them, and what it adds is the bridge's own.
+        _, problems = bridge._domain_lists_update({"deniedDomains": ["bank.example.com"]}, "allowedDomains", "deniedDomains")
+        self.assertIn("cannot drop mail.example.com", "; ".join(problems))
+        bridge._policy["deniedDomains"] = ["bank.example.com", "mail.example.com", "shop.example.com"]
+        self.assertEqual(bridge._bridge_denied_domains(), ["bank.example.com", "shop.example.com"])
+        bridge._set_options_denied_domains([])
+        self.assertEqual(bridge._policy["deniedDomains"], ["bank.example.com", "shop.example.com"],
+                         "the environment's entry stays, though the options listed it too")
+        self.assertIsNone(bridge._navigation_domain_error("navigate", {"url": "https://app.mail.example.com/"}))
+
+    def test_an_invalid_list_changes_nothing(self):
+        bridge._set_options_denied_domains(["mail.example.com"])
+        for invalid in (["https://x.test/"], ["ok.test", 5], None):
+            with self.subTest(invalid=invalid), patch.object(bridge, "_log") as log:
+                bridge._set_options_denied_domains(invalid)
+                self.assertEqual(bridge._policy["deniedDomains"], ["bank.example.com", "mail.example.com"])
+                self.assertIn("the extension's denied domains", log.call_args.args[0])
+
+
 class NavigationDomainExtension(HistoryExtension):
     """Records the navigationDomains messages the bridge sends besides commands."""
 
@@ -101,6 +139,10 @@ class NavigationDomainExtension(HistoryExtension):
     def domain_messages(self):
         with self.lock:
             return [m for m in self.messages if m.get("type") == "navigationDomains"]
+
+    def options_deny(self, domains):
+        """The options page's list, as the extension sends it when it connects and when the user saves it."""
+        self.ws.send(json.dumps({"type": "deniedDomains", "domains": domains}))
 
 
 class OwnedBridgeNavigationDomainTests(unittest.TestCase):
@@ -171,6 +213,48 @@ class OwnedBridgeNavigationDomainTests(unittest.TestCase):
         with self.extension.lock:
             sent = [c for c in self.extension.commands if c["action"] in ("newTab", "navigate", "createWindow")]
         self.assertEqual([c["url"] for c in sent], ["https://docs.example.com/"])
+
+
+    def wait_for_denied(self, domains):
+        deadline = time.monotonic() + 5
+        while (status := self.call("/api/status")).get("deniedDomains") != domains:
+            self.assertLess(time.monotonic(), deadline, status)
+            time.sleep(0.02)
+        self.assertEqual(self.call("/api/get-policy")["deniedDomains"], domains)
+
+    def test_the_options_denied_domains_apply_and_lift_without_a_restart(self):
+        shop = {"url": "https://shop.example.com/"}
+        self.assertTrue(self.call("/api/new-tab", shop)["ok"])
+        self.extension.options_deny(["shop.example.com", "bank.example.com"])
+        self.wait_for_denied(["bank.example.com", "shop.example.com"])
+        refused = self.call("/api/new-tab", shop, status=403)
+        self.assertEqual(refused["code"], "domain_not_allowed", "inside the allowed list, denied by the options")
+        self.assertEqual(refused["state"]["deniedDomains"], ["bank.example.com", "shop.example.com"])
+        self.assertIn("Kitsune's options", refused["hint"])
+        # An agent cannot drop the user's entry, and what it adds goes to the extension without that entry.
+        dropped = self.call("/api/set-policy", {"deniedDomains": ["bank.example.com"]}, status=403)
+        self.assertIn("cannot drop shop.example.com", dropped["error"])
+        self.assertIn("Kitsune's options", dropped["error"])
+        added = ["bank.example.com", "shop.example.com", "mail.example.com"]
+        self.assertEqual(self.call("/api/set-policy", {"deniedDomains": added})["policy"]["deniedDomains"], added)
+        self.assertEqual(self.wait_for_messages(2)[1]["deniedDomains"], ["bank.example.com", "mail.example.com"])
+        # The user removes it: lifted at once, the environment's and the agent's entries stay.
+        self.extension.options_deny([])
+        self.wait_for_denied(["bank.example.com", "mail.example.com"])
+        self.assertTrue(self.call("/api/new-tab", shop)["ok"])
+        with self.extension.lock:
+            self.assertEqual([c["url"] for c in self.extension.commands if c["action"] == "newTab"], [shop["url"]] * 2)
+        self.assertEqual(len(self.extension.domain_messages()), 2, "the options' list is not sent back")
+
+    def test_the_options_denied_domains_are_those_of_the_connected_extension(self):
+        self.extension.options_deny(["shop.example.com"])
+        self.wait_for_denied(["bank.example.com", "shop.example.com"])
+        self.extension.options_deny(["not a domain"])  # ignored; the connection stays
+        self.extension.options_deny(["shop.example.com", "mail.example.com"])
+        self.wait_for_denied(["bank.example.com", "shop.example.com", "mail.example.com"])
+        other = NavigationDomainExtension(self.bridge)
+        self.addCleanup(other.close)
+        self.wait_for_denied(["bank.example.com"])
 
 
 class InvalidNavigationDomainEnvironmentTests(unittest.TestCase):

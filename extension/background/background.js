@@ -1234,6 +1234,51 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   }
 });
 
+// ── Denied domains from the options (#763, docs/security.md#navigation-domains) ──
+// The user's "Sites agents may not open" list of the options page (storage.local), denied on top
+// of the lists the bridge sends. It is read when the extension starts, so it applies before a
+// bridge connects, and again whenever the user saves it. The bridge gets it on connect and on
+// change, to refuse explicit navigations itself and to report every domain in force.
+const OPTIONS_DENIED_DOMAINS_KEY = 'deniedDomains';
+let optionsDeniedDomains = [];
+// The bridge's lists as it last sent them (the navigationDomains message); null before the first.
+let bridgeNavigationDomains = null;
+const domainList = list => Array.isArray(list) ? list.filter(domain => typeof domain === 'string') : [];
+function applyNavigationDomains() {
+  setNavigationDomains({ ...bridgeNavigationDomains, deniedDomains:
+    [...new Set([...domainList(bridgeNavigationDomains?.deniedDomains), ...optionsDeniedDomains])] });
+}
+function setBridgeNavigationDomains(command) {
+  bridgeNavigationDomains = command;
+  applyNavigationDomains();
+}
+function sendOptionsDeniedDomains() {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'deniedDomains', domains: optionsDeniedDomains }));
+  }
+}
+async function loadOptionsDeniedDomains() {
+  if (!browser.storage?.local) return;
+  const stored = await browser.storage.local.get(OPTIONS_DENIED_DOMAINS_KEY);
+  optionsDeniedDomains = domainList(stored[OPTIONS_DENIED_DOMAINS_KEY]);
+  applyNavigationDomains();
+  sendOptionsDeniedDomains();
+}
+// Bridge commands wait for it, so none runs before the stored list applies.
+const optionsDeniedDomainsLoaded = loadOptionsDeniedDomains().catch(() => {});
+browser.storage?.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && OPTIONS_DENIED_DOMAINS_KEY in changes) loadOptionsDeniedDomains().catch(() => {});
+});
+// The options page shows the bridge's lists beside its own; null while no bridge has sent any.
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (msg.action === 'bridgeNavigationDomains' && sender.id === browser.runtime.id
+      && sender.url === browser.runtime.getURL('options/options.html')) {
+    return Promise.resolve(bridgeNavigationDomains && {
+      allowedDomains: domainList(bridgeNavigationDomains.allowedDomains),
+      deniedDomains: domainList(bridgeNavigationDomains.deniedDomains) });
+  }
+});
+
 // == WebSocket Connection ==
 
 // The first 16 hex digits of the SHA-256 of data, as src/kitsune/version.py writes them.
@@ -1298,6 +1343,7 @@ function connect() {
         sourceHash, manifestHash, popupUsage: true, signIns: true, navigationDomains: true }));
       sendBrowserState();
       sendApprovalTools().catch(() => {});
+      sendOptionsDeniedDomains();
       sendBrowserInfo(socket);
       startHeartbeat();
       injectAllTabs(); // Inject content scripts into all existing tabs
@@ -1316,13 +1362,14 @@ function connect() {
           return;
         }
         if (command.type === 'navigationDomains') {
-          if (ws === socket) setNavigationDomains(command);
+          if (ws === socket) setBridgeNavigationDomains(command);
           return;
         }
         cmdId = command.id;
         console.log('[Kitsune] <<', command.action, cmdId);
         
         await agentTabsRestored;
+        await optionsDeniedDomainsLoaded;
         if (ws !== socket && ['openHandoffSession', 'requestTab', 'toolApproval'].includes(command.action)) return;
         const result = await handleCommand(command);
         
@@ -1660,7 +1707,7 @@ const blockedNavigations = new Map();
 // Also in src/kitsune/bridge.py (NAVIGATION_DOMAINS_HINT).
 const NAVIGATION_DOMAINS_HINT = 'Nothing loaded: the user\'s domain limits for agent tabs exclude this site ' +
   '(state.allowedDomains, state.deniedDomains). Only the user can change them ' +
-  '(KITSUNE_ALLOWED_DOMAINS, KITSUNE_DENIED_DOMAINS); stay on allowed sites or ask the user.';
+  '(Kitsune\'s options, or KITSUNE_ALLOWED_DOMAINS, KITSUNE_DENIED_DOMAINS); stay on allowed sites or ask the user.';
 // Actions the bridge sends on its own, which must not take a report meant for the agent, and a
 // terminal sign-in, whose result goes to the user's terminal: the agent's next call carries it.
 const NAVIGATION_REPORT_SKIP = new Set(['closeTab', 'describeTarget', 'keepAlive', 'restoreActiveTab',

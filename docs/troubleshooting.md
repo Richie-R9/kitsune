@@ -46,7 +46,7 @@ actions of `browser_recover` ([Default tools](tools.md#default-tools)).
 | `needs_user`, `state.reason: "agent_request"` | The agent asked for help (`sign_in`, `human_check`, `trusted_input`, `other`); do it, then answer the prompt ([When the agent needs you](your-tabs.md#when-the-agent-needs-you)) |
 | `browser_resume` returns `needs_user` at once | Without elicitation resume never waits for approval; approve in chat and repeat with `confirm_token` |
 | `stale ref` | Take a fresh snapshot and use its refs |
-| `domain_not_allowed` | Nothing loaded: the site is outside `KITSUNE_ALLOWED_DOMAINS` / `KITSUNE_DENIED_DOMAINS`. Change them in the MCP client's environment, then run `kitsune-bridge stop` ([Navigation domains](security.md#navigation-domains)) |
+| `domain_not_allowed` | Nothing loaded: the site is under **Sites agents may not open** in the extension's options (remove it there; no restart) or outside `KITSUNE_ALLOWED_DOMAINS` / `KITSUNE_DENIED_DOMAINS` (change them in the MCP client's environment, then run `kitsune-bridge stop`). `state.deniedDomains` and the options page show the lists ([Navigation domains](security.md#navigation-domains)) |
 | Agent tabs sit in a **Kitsune** tab group | Expected in Firefox; turn it off in the extension's options ([Agent tab groups](your-tabs.md#agent-tab-groups)) |
 | Bridge updated, behavior unchanged | Reload the extension, then the affected pages |
 

@@ -90,8 +90,8 @@ async function testBrowserStateReachesTheBridge() {
   const ws = h.socket();
   ws.onopen();
   await flush();
-  assert.deepEqual(ws.messages.map(m => m.type), ['hello', 'state']);
-  assert.deepEqual(ws.messages[1], { type: 'state', windows: 1, allSites: true });
+  assert.deepEqual(ws.messages.map(m => m.type), ['hello', 'deniedDomains', 'state']);
+  assert.deepEqual(ws.messages[2], { type: 'state', windows: 1, allSites: true });
   assert.deepEqual(h.contains, ['<all_urls>']);
 
   // Window and permission changes are reported again.
@@ -163,14 +163,14 @@ async function testRuntimeInfoIsReadOnlyAndConnectionScoped() {
   const failed = background({ browserInfo: async () => { throw new Error('unsupported'); } });
   await failed.socket().onopen();
   await flush();
-  assert.deepEqual(failed.socket().messages.map(m => m.type), ['hello', 'state']);
+  assert.deepEqual(failed.socket().messages.map(m => m.type), ['hello', 'deniedDomains', 'state']);
 
   let resolve;
   const delayed = background({ browserInfo: () => new Promise(r => { resolve = r; }) });
   const old = delayed.socket();
   await old.onopen();
   await flush();
-  assert.deepEqual(old.messages.map(m => m.type), ['hello', 'state'], 'info must not block startup');
+  assert.deepEqual(old.messages.map(m => m.type), ['hello', 'deniedDomains', 'state'], 'info must not block startup');
   delayed.reconnect();
   resolve(info);
   await flush();

@@ -9,6 +9,7 @@
     fieldset { margin: 0.5em 0; }
     label { display: block; font-family: ui-monospace, monospace; font-size: 13px; }
     label.setting { font: inherit; }
+    textarea { box-sizing: border-box; width: 100%; font-family: ui-monospace, monospace; font-size: 13px; }
   </style>
 </head>
 <body>
@@ -25,6 +26,20 @@
     <span id="approval-saved" role="status"></span>
   </p>
   <div id="approval-tools"></div>
+
+  <h2>Sites agents may not open</h2>
+  <p>
+    One domain per line, such as <code>bank.example</code>. A domain covers its subdomains; write
+    an IP address whole. Tabs an agent opened, and tabs you handed over, load no page there,
+    whether an agent, a link, a redirect or a script asks for it. Your own tabs are not limited.
+    Saving applies the list at once.
+  </p>
+  <textarea id="denied-domains" rows="5" spellcheck="false" aria-label="Sites agents may not open"></textarea>
+  <p>
+    <button id="denied-domains-save">Save</button>
+    <span id="denied-domains-saved" role="status"></span>
+  </p>
+  <p id="bridge-domains"></p>
 
   <h2>Agent tabs</h2>
   <p>
