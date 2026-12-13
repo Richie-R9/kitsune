@@ -664,6 +664,7 @@ only `error`. MCP tools return these failures with `isError: true` (see
 | `invalid_url` | A navigation's `url` (`state.url`) is not an absolute URL and could not be resolved against the tab's URL: it does not parse, such as an origin prepended to an `href` that was already absolute, or it is relative while the tab shows no web page. Nothing was loaded (see [`/api/navigate`](#post-apinavigate)) | false |
 | `paused_by_user` | The user turned on [Pause](your-tabs.md#pause) in the toolbar popup. Every agent command is refused until they turn it off there: reads, writes, new tabs, container steps, OS input and a [terminal sign-in](#terminal-sign-in). Nothing was sent to a page or the OS, except by a trusted keyboard command the pause stopped while it typed: its error says how many keys were sent, as does `state.keysSent`. `state.paused` is `true`. A `browser_run_python` script does not start. `browser_status` still answers, with `paused: true`. Tell the user and wait: no tool, route or policy field resumes, and repeating cannot succeed until they do | false |
 | `domain_not_allowed` | The user's [navigation domains](security.md#navigation-domains) (the extension's options, `KITSUNE_ALLOWED_DOMAINS`, `KITSUNE_DENIED_DOMAINS`) exclude the URL's domain. `state` has `url`, `allowedDomains`, `deniedDomains` and, when the extension cancelled the load, `tabId`. A `browser_tabs` new, `browser_navigate`, window or tab duplicate to or of such a URL is refused before anything is sent; a back or forward step served from the page cache onto it is stepped back. A load the extension cancelled in an agent tab, or a tab handed over, while a call that can start one ran (a clicked link, a redirect, a popup the tab opened) fails the call; the action itself ran. One the page started later, or during a read, comes as a `warning` with these fields on the next call to that tab, or on the read. Nothing loaded, and the tab stays on its page; a blocked popup stays open as an empty agent tab, closed by `state.tabId`. Repeating cannot succeed until the user allows the domain | false |
+| `helper_not_approved` | A script used a [site helper](python-api.md#site-helpers) whose file the user has not approved as it is; nothing was loaded. `state` has `domain`, `path` and `decision`: `pending` (new or changed; it waits in the toolbar popup), `declined`, `too_large` (over 1,000,000 bytes) or `unchecked` (no answer from the extension, or the file changed while it was checked). The script's result when uncaught; in the script, `HelperNotApproved` | false |
 | `container_timeout` | A batch or workflow reached its deadline; steps in progress may have taken effect and later steps did not start | false |
 | `tab_claimed` | A resumed `parallel` sequence writes a tab that another call's `parallel` in progress writes (`state.tabId`, `state.call`); nothing in that sequence was sent (see [Checkpoint and resume](checkpoint-resume.md#parallel)) | true |
 | `checkpoint_not_found`, `resume_token_invalid`, `workflow_changed`, `observed_invalid`, `observed_required`, `resume_failed`, `current_tab_changed` | `browser_resume` refused or stopped; see [Checkpoint and resume](checkpoint-resume.md#errors) and, for `current_tab_changed`, [Direct calls](checkpoint-resume.md#direct-calls) | `observed_*`, `current_tab_changed`: true; others: false |
@@ -2438,6 +2439,12 @@ typed text or stored secrets. These values are replaced with
 A [terminal sign-in](#terminal-sign-in) is recorded as `fillCredentials` with its `tabId`, `origin`
 and `fields` (the kinds of field filled, and `trusted` for those the OS keyboard typed). What was
 typed is never passed to the audit log.
+
+A script's load of a [site helper](python-api.md#site-helpers) is recorded as `loadHelper`, and your
+Approve or Decline in the toolbar popup as `helperApproval`, each with the file's `domain`, `path`
+and `sha256`. A refused load has `ok: false` and, as `error`, `pending`, `declined`, `too_large`,
+`unchecked` (the bridge read no such file, or other content, or the extension's answer named no
+decision), or the connection code when the extension did not answer.
 
 The action, `selector`/`ref`/`element`, `tabId`, other options (`op`, `name`,
 `url`, `domain`, `kind`, other `key`s, `modifiers`, `clear`, …), duration
@@ -4478,6 +4485,27 @@ or `decline`; `code` is accepted in any case, with or without its dash.
 
 No result has a value or its length. The route is not a tool's: no MCP tool, script API or
 container step sends it. Like every route it accepts any request with the bridge token.
+
+### POST /api/helper-approval
+What the MCP server asks before a script loads a [site helper](python-api.md#site-helpers) or a
+result names it (#764).
+```json
+{ "domain": "example.com", "sha256": "…", "load": true }
+```
+`domain` is the helper file's name without `.py`; `sha256` is the SHA-256 of the file or, with a
+notes file `<domain>.md`, of the two files' SHA-256 digests joined. The bridge reads
+`<domain>.py` and its notes in its own helpers directory (`$KITSUNE_HOME/helpers`) and asks the
+extension only when what it read has that hash. Returns `{ "ok": true, "decision" }`:
+
+- `approved`, `declined`: what the user chose in the toolbar popup for this content.
+- `pending`: new or changed content. The extension lists it in the popup with the path, sizes
+  and time the bridge read.
+- `unchecked`: the bridge found no such file, or other content. The extension was not asked.
+- `too_large`: the file has more than 1,000,000 bytes. The extension was not asked.
+
+Without a connected extension the reply is a connection error. Only `approved` approves. With
+`load: true` the outcome is in the [audit log](#audit-log) as `loadHelper`. The route sets
+nothing: a decision comes only from the popup.
 
 ## Workflows
 

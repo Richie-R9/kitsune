@@ -25,7 +25,7 @@ const copy = value => JSON.parse(JSON.stringify(value));
 // Most legacy focus/activity tests explicitly use compatibility writes. Ownership tests opt back into the default.
 // storage: the browser's storage API, for the settings the background page reads from it.
 function harness({ onClick = () => {}, activity = {}, focusOnCreate = null, sync = false, userTabsWritable = true,
-  storage = undefined } = {}) {
+  storage } = {}) {
   let now = 1000, nextId = 0, nextTab = 20;
   const timers = new Map();
   const schedule = (fn, delay) => { const id = ++nextId; timers.set(id, { fn, at: now + delay }); return id; };

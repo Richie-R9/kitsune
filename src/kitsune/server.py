@@ -1677,6 +1677,7 @@ def _helpers_hint(tab_ids, shown: set[str]) -> str | None:
     """The site helpers line for a script's tabs, naming each helper domain once per session (#743).
 
     Nothing is requested without a helper file not yet named, so results without one are unchanged.
+    A file the user has not approved as it is stays unnamed (#764).
     """
     if not tab_ids or not site_helpers.available(HELPERS_DIRECTORY) - shown:
         return None
@@ -1685,7 +1686,7 @@ def _helpers_hint(tab_ids, shown: set[str]) -> str | None:
     except Exception:
         return None
     urls = {tab.get("id"): tab.get("url") for tab in (listed or {}).get("tabs") or [] if isinstance(tab, dict)}
-    return site_helpers.hint(HELPERS_DIRECTORY, [urls.get(tab_id) for tab_id in sorted(tab_ids)], shown)
+    return site_helpers.hint(HELPERS_DIRECTORY, [urls.get(tab_id) for tab_id in sorted(tab_ids)], shown, _client)
 
 
 async def browser_run_python(

@@ -3,7 +3,7 @@
 | Variable | Default | Meaning |
 |---|---|---|
 | `KITSUNE_SCRIPTING` | `1` | `1`: the [3 default tools](tools.md#default-tools), including `browser_run_python` (local Python, **not a sandbox**). `0`: the [legacy tool list](tools.md#core-tools) without Python |
-| `KITSUNE_HELPERS` | `0` | `1` turns on [site helpers](python-api.md#site-helpers): scripts load the Python in `~/.kitsune/helpers/` and results name it. Off, nothing there is loaded or named |
+| `KITSUNE_HELPERS` | `0` | `1` turns on [site helpers](python-api.md#site-helpers): scripts load the Python in `~/.kitsune/helpers/` and results name it, each file once you approved it in the toolbar popup. Off, nothing there is loaded or named |
 | `KITSUNE_HOME` | `~/.kitsune` (Windows: `%USERPROFILE%\.kitsune`) | Data directory (0700; on Windows a [private access list](windows.md#the-data-directory-is-private)) |
 | `KITSUNE_HTTP_PORT` | `47651` | Bridge HTTP API |
 | `KITSUNE_WS_PORT` | `47652` | Extension WebSocket. Change `WS_URL` in `extension/background/background.js` too |

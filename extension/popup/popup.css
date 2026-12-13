@@ -87,6 +87,8 @@ h2, h3 { font-size: 14px; font-weight: 600; }
 .note { color: var(--muted); font-size: 11px; line-height: 1.5; }
 #handoffs:empty, #sign-ins:empty { display: none; }
 #handoffs, #sign-ins { display: grid; gap: 12px; margin-top: 16px; }
+#helper-approvals:empty { display: none; }
+#helper-approvals { display: grid; gap: 12px; margin-top: 16px; }
 .handoff {
   min-width: 0;
   padding: 16px;
