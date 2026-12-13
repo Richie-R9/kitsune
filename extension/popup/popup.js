@@ -37,6 +37,32 @@ browser.storage.local.get(IDLE_KEY).then(stored => {
 });
 showCount();
 
+// ── Pause (#762) ──
+// The switch that refuses every agent command until it is turned off. background.js keeps the state
+// and applies it; only this popup changes it.
+const pauseSwitch = document.getElementById('pause-switch');
+const pauseNote = document.getElementById('pause-note');
+async function showPaused() {
+  const { paused } = await browser.runtime.sendMessage({ action: 'paused' });
+  pauseSwitch.checked = paused;
+  pauseSwitch.disabled = false;
+  document.getElementById('pause').className = paused ? 'pause paused' : 'pause';
+  pauseNote.textContent = paused ? 'Paused: every agent command is refused until you turn this off.'
+    : 'Refuses every agent command until you turn it off.';
+}
+pauseSwitch.addEventListener('change', async () => {
+  pauseSwitch.disabled = true;
+  let saved = true;
+  try {
+    await browser.runtime.sendMessage({ action: 'setPaused', paused: pauseSwitch.checked });
+  } catch {
+    saved = false;
+  }
+  await showPaused();
+  if (!saved) pauseNote.textContent = 'Could not save Pause. Try again.';
+});
+showPaused();
+
 async function showUsage() {
   const { connected, calls, lastActivity } = await browser.runtime.sendMessage({ action: 'popupStatus' });
   const connection = document.getElementById('connection');

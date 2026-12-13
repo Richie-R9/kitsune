@@ -52,10 +52,14 @@ READ_ROUTES = frozenset({
     "/api/wait-for-element", "/api/wait-for-network-idle", "/api/wait-for-text", "/api/wait-for-title",
     "/api/wait-for-url",
 })
-# Refusals for the user's sake (approval, tab ownership, user activity, permissions): they stop a
-# script on every route, so it cannot catch its way past one.
+# Refusals for the user's sake (approval, tab ownership, user activity, permissions, the popup's
+# Pause): they stop a script on every route, so it cannot catch its way past one.
 USER_STOP_CODES = frozenset({"needs_user", "confirmation_required", "user_tab", "user_tab_read_only", "user_active",
-                             "permission_required", "host_permission_denied", "unsupported_target"})
+                             "permission_required", "host_permission_denied", "unsupported_target",
+                             "paused_by_user"})
+# A script the user's Pause stopped (#762): there is no page to inspect until they resume.
+PAUSED_HINT = ("The user paused Kitsune: tell them and wait; do not retry or work around it. Earlier operations "
+               "remain done; once they resume, run only the remaining work in a new script.")
 
 
 def _kill_tree(pid):
@@ -492,12 +496,15 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
 
     if not result.get("ok"):
         # Only a needs_user stop is for browser_recover, which the server lists once a result names it (#698).
-        held = (result.get("failed_operation") or {}).get("code") == "needs_user"
+        stop = (result.get("failed_operation") or {}).get("code")
+        held = stop == "needs_user"
         result.update(ok=False, retryable=False,
                       hint="Earlier operations may have taken effect. Inspect the page; do not replay the whole script. "
                            + ("Use browser_recover action=tool for direct approval/recovery, then a new script for "
                               "remaining work." if held else "Run the remaining work in a new script."))
-        if result.get("code") in ("script_operation_limit", "script_timeout") and not _wrote(operations):
+        if stop == "paused_by_user":
+            result["hint"] = PAUSED_HINT
+        elif result.get("code") in ("script_operation_limit", "script_timeout") and not _wrote(operations):
             # A read-only loop has nothing to inspect for partial writes (#618).
             result["hint"] = ("Nothing was written: every operation was a read or a navigation. Run the rest in "
                               "smaller batches; print or set result as you go, or in finally. browser.calls_left "

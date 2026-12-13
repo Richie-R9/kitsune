@@ -13,6 +13,15 @@
   </header>
 
   <main>
+    <!-- Pause (#762) -->
+    <section id="pause" class="pause" aria-label="Pause">
+      <div class="setting">
+        <label for="pause-switch">Pause agents</label>
+        <input id="pause-switch" type="checkbox" role="switch" aria-describedby="pause-note" disabled>
+      </div>
+      <p id="pause-note" class="note" role="status">Refuses every agent command until you turn it off.</p>
+    </section>
+
     <section class="usage" aria-label="MCP usage">
       <div>
         <span class="label" title="Completed MCP calls, including errors">MCP calls</span>

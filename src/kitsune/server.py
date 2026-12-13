@@ -1646,12 +1646,15 @@ async def browser_recover(
     return CallToolResult(content=list(result[0] if isinstance(result, tuple) else result))
 
 
-def _viewed_tab_id() -> int | None:
-    """The one tab the user views, for a script's tab without an MCP selection; None if unclear."""
+def _viewed_tab_id() -> int | dict | None:
+    """The one tab the user views, for a script's tab without an MCP selection; None if unclear. The
+    refusal itself while the user has Kitsune paused (#762): the script would only find tab None."""
     try:
         listed = _client.request("GET", "/api/tabs", start_bridge=False, timeout=5)
     except Exception:  # the script then reports tab None, as before
         return None
+    if isinstance(listed, dict) and listed.get("code") == "paused_by_user":
+        return listed
     active = [tab.get("id") for tab in (listed or {}).get("tabs") or [] if tab.get("active")]
     return active[0] if len(active) == 1 and type(active[0]) is int else None
 
@@ -1707,6 +1710,8 @@ async def browser_run_python(
     tab_id = playwright_tools._current_tab
     if tab_id is None:
         tab_id = await anyio.to_thread.run_sync(_viewed_tab_id)
+        if isinstance(tab_id, dict):  # paused by the user (#762): the script does not start
+            return CallToolResult(content=[_compact_json(tab_id)], isError=True)
     # #682: the rendering state of direct navigates and new tabs reaches the next script that starts.
     used_tabs = {tab_id} if tab_id is not None else set()
     result = await run_python(code, _client, timeout=timeout, tab_id=tab_id, approve=approve,

@@ -4,6 +4,7 @@ Every tool is available to every agent. These checks decide what it may do:
 
 | Check | Covers | Set in | Default |
 | --- | --- | --- | --- |
+| [Pause](#pause) | Every agent command, reads included | Toolbar popup | Off |
 | [Protected tabs](#protecting-your-tabs) | Writes to your and other clients' tabs | `KITSUNE_USER_TABS`; per tab, a handoff | Read-only |
 | [Tool approvals](#tools-that-need-your-approval) | Checked tools, also inside Python scripts and batches | Extension options | Cookies, storage, clipboard, sessions, history |
 | [Ask-before-act](#ask-before-act) | Submits, payment pages, JavaScript, cookie access | `browser_set_policy(ask=True)` or `KITSUNE_ASK_BEFORE_ACT=1` | Off |
@@ -14,6 +15,23 @@ Every tool is available to every agent. These checks decide what it may do:
 
 None of these is a sandbox: `browser_run_python` runs local Python with your access, and any
 local program with the bridge token reaches the bridge directly. See [Security](security.md).
+
+## Pause
+
+**Pause agents** in the toolbar popup stops every agent, in every client, until you turn it off.
+
+- Every command is refused with `paused_by_user`: reads, writes, new tabs, scripts, batches and
+  real mouse or keyboard input. The agent is told to tell you and wait, not to retry or work
+  around it. A script stops at its next browser call; what it already did stays done.
+- The toolbar button shows `||` and the title **Kitsune (paused)**. With requests waiting for you
+  it keeps their count, on an amber badge.
+- Only the switch resumes. No tool, bridge route or `browser_set_policy` field changes it, and it
+  stays on across an extension reload and a browser restart.
+- The popup keeps working: **Close agent tabs**, approvals, handoffs and **Take back**. A request
+  that was waiting for you stays, and what you approve while paused is still refused until you
+  resume. Idle agent tabs are still closed.
+- `kitsune login <code>` is refused too, before you type anything; the code is not used up.
+- A command that was already running finishes. `browser_status` answers, with `paused: true`.
 
 ## Protecting your tabs
 
