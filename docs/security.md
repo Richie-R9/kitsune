@@ -22,11 +22,13 @@ It does not protect against:
   trust as scripts, and a script that calls a helper does not show the helper's code. This makes
   prompt injection persistent: a page can talk an agent into saving code there, and a later
   session on that site would be pointed to that code and may run it. So a file is loaded or named
-  only after you approved its exact content in the toolbar popup, and a changed file waits again.
+  only after you approved its exact content, notes included, in the toolbar popup, and a changed
+  file waits again.
   Kitsune does not read the code for you: read a file before you approve it. The approval is a
   check, not a sandbox: a script is local Python and can `exec` a file itself, and a local program
-  can reach the browser profile that holds the approvals. Decline or delete a file you don't
-  trust, or leave helpers off.
+  can reach the browser profile that holds the approvals. Decline a file you don't trust, or
+  leave helpers off. Deleting a file keeps it from loading; its card stays in the popup until you
+  decline it.
 - **Sensitive page data.** Read tools redact passwords, one-time codes, card numbers, secret-named,
   masked and autofilled fields ([Sensitive-field redaction](api-reference.md#sensitive-field-redaction)),
   but detection is heuristic and `browser_evaluate` can read anything the page can.

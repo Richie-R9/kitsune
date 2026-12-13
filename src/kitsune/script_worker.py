@@ -235,7 +235,8 @@ def main():
             uncaught_reply = isinstance(error, KitsuneError) and error.result is client.reply
             _send({"event": "done", "error": message, **({"uncaught_reply": True} if uncaught_reply else {}),
                    # #764: an uncaught refusal to load a site helper ends the script as that refusal.
-                   **({"helper_refused": True} if isinstance(error, HelperNotApproved) else {}),
+                   **({"helper_refused": error.state.get("domain")} if isinstance(error, HelperNotApproved)
+                      else {}),
                    # #668: not UnboundLocalError, a function's own local read before assignment.
                    **({"name_error": True} if type(error) is NameError else {})})
 

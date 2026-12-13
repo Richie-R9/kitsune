@@ -167,7 +167,7 @@ async function testHelperApprovalCards() {
   for (const [label, decision] of [['Approve', 'approve'], ['Decline', 'decline']]) {
     const h = popup();
     const record = { domain: '<img onerror=alert(1)>', path: '/home/ada/.kitsune/helpers/<b>shop</b>.example.py',
-      sha256: 'ab'.repeat(32), size: 1234, modified: 1780000000000 };
+      sha256: 'ab'.repeat(32), size: 1234, notes: null, modified: 1780000000000 };
     h.state.helperApprovals = [record];
     await h.poll();
     const card = h.get('helper-approvals').children[0];
@@ -185,6 +185,16 @@ async function testHelperApprovalCards() {
       { action: 'helperDecision', path: record.path, sha256: record.sha256, decision });
     assert.equal(h.get('helper-approvals').children.length, 0);
   }
+  // The approval covers a notes file beside the helper: the card says so.
+  const h = popup();
+  h.state.helperApprovals = [{ domain: 'shop.example', path: '/home/ada/.kitsune/helpers/shop.example.py',
+    sha256: 'ab'.repeat(32), size: 1234, notes: 56, modified: 1780000000000 }];
+  await h.poll();
+  const lines = h.get('helper-approvals').children[0].children.map(el => el.textContent);
+  assert.equal(lines[3], `Changed ${new Date(1780000000000).toLocaleString()} · ${(1234).toLocaleString()} bytes` +
+    ' · with notes shop.example.md, 56 bytes');
+  assert.equal(lines[4], 'Scripts on this site can run this Python file, and agents are pointed to its notes. ' +
+    'Read both before you approve.');
 }
 
 async function testBrowserTheme() {

@@ -44,7 +44,7 @@ try:
 except ImportError:
     sys.exit("websockets is not installed. Reinstall kitsune with its dependencies.")
 
-from . import bridge_control, browser_diagnostics, file_lock, login, private_files
+from . import bridge_control, browser_diagnostics, file_lock, login, private_files, site_helpers
 from . import tool_approvals
 from .task_modes import (
     APPROVAL_HEADER, APPROVER_HEADER, CALL_HEADER, CLIENT_HEADER, CLIENT_ID_PATTERN, GATEWAY_TOOL_HEADER,
@@ -2950,27 +2950,45 @@ async def _fill_credentials(entry, values, focus=True):
 
 # ── Site helper approvals (#764, docs/python-api.md#site-helpers) ──
 # A site helper is loaded or named only once the user approved its exact content in the toolbar popup.
-# The MCP server reads the file and sends its SHA-256 (kitsune.site_helpers.approval). The extension
-# keeps the decisions in its storage.local, so nothing under KITSUNE_HOME, where a script can write,
-# approves a helper. The bridge passes the question on, and records a script's loads and the user's
+# The MCP server reads the file and sends its SHA-256 (kitsune.site_helpers.approval). The bridge reads
+# the file in its own helpers directory too and asks the extension only about what it read with that
+# hash: a caller cannot have a card shown, or an approval recorded, for a path, a size or content of
+# its choosing. The extension keeps the decisions in its storage.local, so nothing under KITSUNE_HOME,
+# where a script can write, approves a helper. The bridge records a script's loads and the user's
 # decisions in the audit log.
 _HELPER_SHA256 = _re.compile(r"[0-9a-f]{64}")
+_HELPER_DOMAIN = _re.compile(r"[^/\\\x00]{1,253}")  # a file's name in the helpers directory, never a path
 _HELPER_TEXT_CHARS = 4096
 
 
 async def _helper_approval(body):
-    """POST /api/helper-approval {domain, path, sha256, size, modified[, load]}: what the user decided
-    about this content, {ok, decision: approved | pending | declined}. A new or changed file is pending,
-    and the extension lists it in the popup. Any other reply, as without a connected extension, approves
-    nothing. load: a script asked for the module; its outcome is audited as loadHelper."""
-    asked = {key: body.get(key) for key in ("domain", "path", "sha256")}
-    if not (all(isinstance(value, str) and 0 < len(value) <= _HELPER_TEXT_CHARS for value in asked.values())
-            and _HELPER_SHA256.fullmatch(asked["sha256"])):
-        return {"error": "domain, path and sha256 (64 hex digits) are required", "code": "invalid_argument",
-                "retryable": False}
+    """POST /api/helper-approval {domain, sha256[, load]}: what the user decided about the helper file
+    of domain, when its content (site_helpers.content) has this hash: {ok, decision: approved | pending |
+    declined}. New or changed content is pending, and the extension lists it in the popup with the
+    path, sizes and time the bridge read. decision is unchecked, and the extension is not asked, when
+    the bridge reads no such file or other content, and too_large for a file over SOURCE_LIMIT. Any
+    other reply, as without a connected extension, approves nothing. load: a script asked for the
+    module; its outcome is audited as loadHelper."""
+    domain, digest = body.get("domain"), body.get("sha256")
+    if not (isinstance(domain, str) and _HELPER_DOMAIN.fullmatch(domain)
+            and isinstance(digest, str) and _HELPER_SHA256.fullmatch(digest)):
+        return {"error": "domain (a helper file's name without .py) and sha256 (64 hex digits) are required",
+                "code": "invalid_argument", "retryable": False}
     started = time.time()
-    result = await _send_to_extension_raw(
-        "helperApproval", {**asked, "size": body.get("size"), "modified": body.get("modified")}, timeout=10)
+    directory = os.path.join(DATA_DIR, "helpers")
+    asked = {"domain": domain, "path": os.path.join(directory, domain + ".py"), "sha256": digest}
+    try:
+        read = await asyncio.to_thread(site_helpers.content, directory, domain)
+    except OSError:
+        read = None
+    if read is None or read["sha256"] != digest:
+        result = {"ok": True, "decision": "unchecked"}
+    elif len(read["source"]) > site_helpers.SOURCE_LIMIT:
+        result = {"ok": True, "decision": "too_large"}
+    else:
+        result = await _send_to_extension_raw("helperApproval", {
+            **asked, "size": len(read["source"]), "notes": None if read["notes"] is None else len(read["notes"]),
+            "modified": int(read["modified"] * 1000)}, timeout=10)
     if body.get("load") is True:
         reply = result if isinstance(result, dict) else {}
         outcome = (reply.get("code") if reply.get("error") else reply.get("decision")) or "unchecked"

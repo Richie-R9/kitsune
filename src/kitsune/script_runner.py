@@ -296,7 +296,8 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
     downloads = []  # the downloads the script's actions started, each with its operation's index (#746)
     blocked = []  # domain_not_allowed warnings of the script's replies, each with its operation's index (#745)
     name_error = False  # the script ended with an uncaught NameError (#668)
-    refused = None  # the refusal of the last site helper the script asked for (#764)
+    refusals = {}  # domain -> the refusal of a site helper the script asked for (#764)
+    refused = None  # the one of them the script ended with, uncaught
 
     def operation_failed(reply):
         if len(json.dumps(reply, ensure_ascii=False).encode("utf-8")) > OUTPUT_LIMIT:
@@ -361,7 +362,8 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                     if "error" in message:
                         if message.get("uncaught_reply") and delivered is not None:
                             raise operation_failed(delivered)
-                        if message.get("helper_refused") and refused is not None:
+                        refused = refusals.get(message.get("helper_refused"))
+                        if refused is not None:
                             raise _Stop(refused["code"], refused["error"], state=refused["state"])
                         before = dropped
                         name_error = message.get("name_error") is True
@@ -464,13 +466,14 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                     await send({"reply": reply, "seconds_left": max(0, deadline - time.monotonic())})
                 elif event == "helper":
                     domain = message.get("domain")
-                    if helpers is None or domain not in site_helpers.available(helpers):
+                    if (helpers is None or not isinstance(domain, str)
+                            or domain not in site_helpers.available(helpers)):
                         raise _Stop("script_protocol_error", "Invalid site helper request")
                     checked = await asyncio.to_thread(site_helpers.approval, helpers, domain, client, load=True)
                     if "source" in checked:
                         checked = {"source": base64.b64encode(checked["source"]).decode("ascii")}
                     else:
-                        refused = checked
+                        refusals[domain] = checked
                     await send({"helper": checked})
                 else:
                     raise _Stop("script_protocol_error", "Unknown script message")

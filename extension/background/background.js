@@ -647,12 +647,13 @@ function declineSignIn(code) {
 
 // ── Site helper approvals (#764) ──
 // A site helper (~/.kitsune/helpers/<domain>.py) is loaded or named only once the user approved its
-// exact content here. The MCP server sends the file's SHA-256 through the bridge (helperApproval);
-// the decisions stay in storage.local, not under ~/.kitsune, where a script can write. One record
-// per file path: { domain, path, sha256, size, modified, decision }, decision 'pending', 'approved'
-// or 'declined'. A file whose hash differs from its record's is pending again. The popup lists the
-// pending ones with where the file is, never its code. reported false: the bridge has not been
-// told the decision yet, for its audit log.
+// exact content here. The bridge reads the file and sends what it read (helperApproval): its path,
+// its SHA-256, which covers the notes file <domain>.md when there is one, and their sizes and time.
+// The decisions stay in storage.local, not under ~/.kitsune, where a script can write. One record
+// per file path: { domain, path, sha256, size, notes, modified, decision }, notes the notes file's
+// size or null, decision 'pending', 'approved' or 'declined'. A file whose hash differs from its
+// record's is pending again. The popup lists the pending ones with where the file is, never its
+// code. reported false: the bridge has not been told the decision yet, for its audit log.
 const HELPER_APPROVALS_KEY = 'helperApprovals';
 const HELPER_RECORDS_MAX = 200;
 let helperRecords = null;
@@ -679,7 +680,8 @@ async function helperApproval(params) {
   let record = records.find(known => known.path === path);
   if (record?.sha256 !== sha256) {
     // New or changed content: an earlier decision was about other bytes.
-    record = { domain, path, sha256, size: Number(params.size) || 0, modified: Number(params.modified) || 0,
+    record = { domain, path, sha256, size: Number(params.size) || 0,
+      notes: Number.isFinite(params.notes) ? params.notes : null, modified: Number(params.modified) || 0,
       decision: 'pending' };
     records.splice(0, records.length, ...records.filter(known => known.path !== path).slice(1 - HELPER_RECORDS_MAX),
       record);
@@ -689,7 +691,7 @@ async function helperApproval(params) {
 }
 async function helperApprovalPopup() {
   return (await helperStore()).filter(record => record.decision === 'pending')
-    .map(({ domain, path, sha256, size, modified }) => ({ domain, path, sha256, size, modified }));
+    .map(({ domain, path, sha256, size, notes, modified }) => ({ domain, path, sha256, size, notes, modified }));
 }
 async function helperDecision(path, sha256, decision) {
   const records = await helperStore();

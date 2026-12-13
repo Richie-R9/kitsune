@@ -165,15 +165,21 @@ later script runs without showing it in the call you see or approve, so turn the
 read the files. While they are off, a script that uses `helpers` fails with that setting's name,
 and no result names a helper.
 
-Each helper file also needs your approval (#764). Approval is for the file's exact content: a new
-file, or one that changed by one byte, is pending. A pending helper is not loaded and no result
-names it. Kitsune's toolbar popup lists it once a script asks for it or works in a tab on its
-site, with the domain, the file's path, its size and when it changed, and **Approve** and
-**Decline**. The popup does not show the code: read the file where it is.
+Each helper file also needs your approval (#764). Approval is for the file's exact content,
+together with its notes file when there is one: a new file, or one whose code or notes changed by
+one byte, is pending. So is one whose notes were added or removed. A pending helper is not loaded
+and no result names it. Kitsune's toolbar popup lists it once a script asks for it or works in a
+tab on its site, with the domain, the file's path, its size, when it changed and whether notes
+are included, and **Approve** and **Decline**. The popup does not show the code or the notes:
+read the files where they are.
 
 - Until you approve, `helpers.<name>` fails with `helper_not_approved`, and the error names the
   popup.
 - A declined file stays unloaded and is not listed again until it changes.
+- Deleting a file does not remove its card from the popup: decline it there.
+- The bridge reads the file in its own `~/.kitsune/helpers/` and asks about what it read, so the
+  card describes that file, whoever sent the request.
+- A helper file over 1,000,000 bytes is not loaded, and you are not asked about it.
 - A helper saved before approvals existed needs approval once.
 - The extension keeps the decisions in its own storage, not in `~/.kitsune`, where a script could
   write them. Without a connected extension nothing is approved.
@@ -219,13 +225,16 @@ result = helpers.example_com.search(tab, "green tea")
 - A helper that fails to import fails only a script that uses it, with an `ImportError` that names
   the file. A missing helper raises `AttributeError`.
 - A helper you have not approved as it is raises `HelperNotApproved`, an `AttributeError` and a
-  `KitsuneError`: `error.state["decision"]` is `pending`, `declined` or `unchecked` (no answer
-  from the extension). Uncaught, it is the script's result, with `code`, `hint` and `state`.
+  `KitsuneError`: `error.state["decision"]` is `pending`, `declined`, `too_large` or `unchecked`
+  (no answer from the extension, or the file changed while it was checked). A script asks once
+  about a refused helper; later uses raise the same error. Uncaught, it is the script's result,
+  with `code`, `hint` and `state`.
 - A tab matches the helper of its hostname, without a leading `www.`, else of the nearest parent
   domain: `docs.example.com` uses `example.com.py`. Only `http` and `https` tabs match.
 - The first script result in an MCP session that involves a tab with a helper has a `helpers`
   line: the script's tab and the tabs its operations used or opened. It names the domain, the
-  helper's public functions and classes, its notes and when the file changed:
+  helper's public functions and classes, its notes when you approved them with it, and when the
+  file or the notes last changed:
   `"helpers": "example.com (search; notes example.com.md; modified 2026-12-01) -> help(helpers.example_com)"`.
   Each domain is named once per session. Without an approved helper for the tabs, nothing is added.
 - Helpers break when a site changes; treat them as a starting point and check the result.

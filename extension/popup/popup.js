@@ -210,8 +210,9 @@ async function showSignIns() {
 }
 // ── Site helper approvals (#764) ──
 // Site helper files that wait for the user's approval: new ones, and ones that changed since it. A
-// card says where the file is, when it changed and its size. The user reads the file there: its code
-// is not shown here. Domain and path are text only.
+// card says where the file is, when it changed and its size, and whether the approval covers a notes
+// file (<domain>.md, beside it). The user reads the files there: their content is not shown here.
+// Domain and path are text only.
 let helperState = '';
 let helperBusy = 0;
 async function showHelperApprovals() {
@@ -228,8 +229,11 @@ async function showHelperApprovals() {
       ['p', 'handoff-label', 'Site helper'],
       ['h3', '', record.domain],
       ['p', 'handoff-url', record.path],
-      ['p', 'handoff-url', `Changed ${new Date(record.modified).toLocaleString()} · ${record.size.toLocaleString()} bytes`],
-      ['p', 'handoff-reason', 'Scripts on this site can run this Python file. Read it before you approve.'],
+      ['p', 'handoff-url', `Changed ${new Date(record.modified).toLocaleString()} · ${record.size.toLocaleString()} bytes` +
+        (record.notes == null ? '' : ` · with notes ${record.domain}.md, ${record.notes.toLocaleString()} bytes`)],
+      ['p', 'handoff-reason', record.notes == null
+        ? 'Scripts on this site can run this Python file. Read it before you approve.'
+        : 'Scripts on this site can run this Python file, and agents are pointed to its notes. Read both before you approve.'],
     ]) {
       const line = document.createElement(tag);
       line.className = className;

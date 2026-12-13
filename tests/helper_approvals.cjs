@@ -34,7 +34,7 @@ async function testANewOrChangedFileWaitsForTheUsersDecision() {
   const h = extension();
   h.connect();
   assert.deepEqual(await h.ask(ONE), { ok: true, decision: 'pending' });
-  assert.deepEqual(await h.pending(), [{ domain: 'shop.example', path: PATH, sha256: ONE, size: 120,
+  assert.deepEqual(await h.pending(), [{ domain: 'shop.example', path: PATH, sha256: ONE, size: 120, notes: null,
     modified: 1780000000000 }]);
   assert.equal(h.badge, '1');
   assert.deepEqual(await h.ask(ONE), { ok: true, decision: 'pending' }, 'asking again approves nothing');
@@ -47,9 +47,9 @@ async function testANewOrChangedFileWaitsForTheUsersDecision() {
   assert.deepEqual(await h.pending(), []);
   assert.equal(h.badge, '');
   assert.deepEqual(await h.decide(ONE, 'decline'), { ok: false }, 'a decided file is not decided again');
-  // Other content at the same path: the approval was not for it.
-  assert.deepEqual(await h.ask(TWO, { size: 121 }), { ok: true, decision: 'pending' });
-  assert.deepEqual((await h.pending()).map(record => [record.sha256, record.size]), [[TWO, 121]]);
+  // Other content at the same path, here with a notes file of no bytes: the approval was not for it.
+  assert.deepEqual(await h.ask(TWO, { size: 121, notes: 0 }), { ok: true, decision: 'pending' });
+  assert.deepEqual((await h.pending()).map(record => [record.sha256, record.size, record.notes]), [[TWO, 121, 0]]);
   assert.deepEqual(await h.ask(ONE), { ok: true, decision: 'pending' }, 'the earlier content waits again too');
   // Declined: not listed again until the file changes.
   assert.deepEqual(await h.decide(ONE, 'decline'), { ok: true });
