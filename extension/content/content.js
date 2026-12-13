@@ -3,6 +3,19 @@
 
 (function() {
   'use strict';
+  // Agent JavaScript (developer build) is evaluated in this script's world, whose extension API has
+  // storage: the user's settings (the tools that need approval, the denied domains, Pause, approved
+  // site helpers). Nothing here uses it, so it is removed before any agent code can run; the
+  // background page and the extension's own pages keep theirs. true: it could not be removed, and
+  // agent code is refused.
+  const SETTINGS_REACHABLE = (() => {
+    try {
+      delete browser.storage;
+      return browser.storage !== undefined;
+    } catch (e) {
+      return !(e instanceof ReferenceError);  // no extension API at all: the Chrome build's page world
+    }
+  })();
   const CONTENT_VERSION = 53;
   if (window.__claudeBridgeVersion >= CONTENT_VERSION) return;
   window.__claudeBridgeVersion = CONTENT_VERSION;
@@ -801,8 +814,9 @@
       'find':                  () => findElements(msg.query),
       'sameElement':           () => sameElement(msg.label),
       // @kitsune-dev-only:start
-      'executeJS':             () => executeJS(msg.code, msg.selector),
-      'waitForResult':         () => waitForResult(msg.code, msg.timeout, msg.pollInterval),
+      'executeJS':             () => SETTINGS_REACHABLE ? settingsReachable() : executeJS(msg.code, msg.selector),
+      'waitForResult':         () => SETTINGS_REACHABLE ? settingsReachable()
+        : waitForResult(msg.code, msg.timeout, msg.pollInterval),
       // @kitsune-dev-only:end
       'highlight':             () => highlightElement(msg.selector),
       'clearHighlight':        () => clearHighlight(),
@@ -3640,6 +3654,8 @@
   const JS_RESULT_LIMIT = 8000000; // the bridge WebSocket takes up to 256 MB
 
   // @kitsune-dev-only:start
+  const settingsReachable = () => ({ error: 'Agent JavaScript is not run: this browser left the extension\'s ' +
+    'storage, which holds the user\'s Kitsune settings, within its reach', code: 'not_supported', retryable: false });
   // A selector or ref binds the element the code sees as __kitsuneElement (browser_evaluate);
   // a promise result is awaited.
   function executeJS(code, selector) {

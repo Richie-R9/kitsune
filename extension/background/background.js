@@ -1343,9 +1343,11 @@ async function loadOptionsDeniedDomains() {
   sendOptionsDeniedDomains();
 }
 // Bridge commands wait for it, so none runs before the stored list applies.
-const optionsDeniedDomainsLoaded = loadOptionsDeniedDomains().catch(() => {});
+// A read that fails would leave the list unenforced without a sign; the next change reads again.
+const deniedDomainsUnread = e => console.error('[Kitsune] the denied domains could not be read:', e);
+const optionsDeniedDomainsLoaded = loadOptionsDeniedDomains().catch(deniedDomainsUnread);
 browser.storage?.onChanged?.addListener((changes, area) => {
-  if (area === 'local' && OPTIONS_DENIED_DOMAINS_KEY in changes) loadOptionsDeniedDomains().catch(() => {});
+  if (area === 'local' && OPTIONS_DENIED_DOMAINS_KEY in changes) loadOptionsDeniedDomains().catch(deniedDomainsUnread);
 });
 // The options page shows the bridge's lists beside its own; null while no bridge has sent any.
 browser.runtime.onMessage.addListener((msg, sender) => {

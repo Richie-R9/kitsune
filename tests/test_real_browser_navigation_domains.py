@@ -372,6 +372,27 @@ class RealBrowserOptionsDeniedDomainTests(_OptionsDeniedDomainCase):
         self.assertEqual(ended["extension_generation"], started["extension_generation"], "nothing reconnected")
         self.assertNotIn("deniedDomains", ended)
 
+    def test_agent_javascript_cannot_reach_the_users_settings(self):
+        # Agent JavaScript runs in the content script's world, whose extension API had storage: one
+        # call emptied this list, and the denied site loaded. The same store holds the tools that
+        # need approval, Pause and the approved site helpers.
+        self.addCleanup(self.options, "")
+        self.user_denies("localhost", ["localhost"])
+        tab = self.open_tab(self.site.origin + "/page")
+        seen = self.call("/api/js", {"tabId": tab, "code": "[typeof browser.storage, typeof chrome.storage].join()"})
+        self.assertEqual(seen.get("result"), "undefined,undefined", seen)
+        for code in ("browser.storage.local.set({deniedDomains: [], paused: false, approvalTools: []})",
+                     "chrome.storage.local.clear()",
+                     "new Promise(done => setTimeout(() => done(typeof browser.storage), 50))"):
+            reply = self.call("/api/js", {"tabId": tab, "code": code})
+            self.assertTrue("error" in reply or reply.get("result") == "undefined", reply)
+        # Its own page's storage is the page's, as before.
+        self.assertEqual(self.call("/api/js", {"tabId": tab, "code": "typeof localStorage"}).get("result"), "object")
+        time.sleep(1)
+        self.assertEqual(self.call("/api/status").get("deniedDomains"), ["localhost"])
+        self.assertEqual(self.options()["after"]["value"], "localhost")
+        self.assert_agent_tabs_refuse_localhost()
+
     def test_the_list_survives_an_extension_reload(self):
         self.addCleanup(self.options, "")
         self.user_denies("localhost", ["localhost"])
