@@ -108,6 +108,9 @@ BASE_PREFS = {
     # Zen's first-run welcome screen hides the tab area of a headed window, so pages there have no
     # size and keep reporting about:blank (#360). Headless Zen sets this pref itself.
     "zen.welcome-screen.seen": True,
+    # Zen opens a feature-callout panel (ZEN_DEVELOPER_MODE_CALLOUT) over the top-left of the
+    # viewport when remote debugging/developer mode is enabled, intercepting clicks there (#757).
+    "zen.developer-mode.show-callout": False,
     # Firefox's first-run terms-of-use modal covers every page of a headed window, so an OS click
     # lands on it (#720). These are the prefs Firefox's own automation sets against it.
     "browser.preonboarding.enabled": False,
