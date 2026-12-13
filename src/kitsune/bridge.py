@@ -2543,7 +2543,8 @@ _NAVIGATION_URL_ACTIONS = {"navigate", "newTab", "createWindow"}
 # Also in extension/background/background.js (NAVIGATION_DOMAINS_HINT).
 NAVIGATION_DOMAINS_HINT = ("Nothing loaded: the user's domain limits for agent tabs exclude this site "
                            "(state.allowedDomains, state.deniedDomains). Only the user can change them "
-                           f"({NAVIGATION_ALLOW_ENV}, {NAVIGATION_DENY_ENV}); stay on allowed sites or ask the user.")
+                           f"(Kitsune's options, or {NAVIGATION_ALLOW_ENV}, {NAVIGATION_DENY_ENV}); "
+                           "stay on allowed sites or ask the user.")
 
 _policy.update(
     allowedDomains=_history_domains(os.environ.get(NAVIGATION_ALLOW_ENV, ""), NAVIGATION_ALLOW_ENV),
@@ -2600,9 +2601,35 @@ async def _publish_navigation_domains():
             if socket is extension_ws:
                 await socket.send(json.dumps({
                     "type": "navigationDomains", "allowedDomains": _policy["allowedDomains"],
-                    "deniedDomains": _policy["deniedDomains"], "viewPage": f"http://127.0.0.1:{HTTP_PORT}/view"}))
+                    "deniedDomains": _bridge_denied_domains(), "viewPage": f"http://127.0.0.1:{HTTP_PORT}/view"}))
     except websockets.exceptions.ConnectionClosed:
         pass
+
+
+# ── Denied domains from the extension's options (#763) ──
+# The user's "Sites agents may not open" list in Kitsune's options. The extension enforces it, and
+# sends it when it connects and when the user changes it. Here its domains join the bridge's own
+# (the environment's and those browser_set_policy added) in _policy["deniedDomains"], so explicit
+# navigations to them are refused and status and the policy report every denied domain in force.
+# The extension gets back only the bridge's own, so a domain the user removes there is lifted at once.
+_options_denied_domains = []  # the options' domains that the bridge's own list lacks
+
+
+def _bridge_denied_domains():
+    return [d for d in _policy["deniedDomains"] if d not in _options_denied_domains]
+
+
+def _set_options_denied_domains(domains):
+    """Replace the options' denied domains with the list the extension sent."""
+    global _options_denied_domains
+    try:
+        domains = _history_domains(domains, "the extension's denied domains")
+    except ValueError as exc:
+        _log(f"Ignored {exc}")
+        return
+    own = _bridge_denied_domains()
+    _options_denied_domains = [d for d in domains if d not in own]
+    _policy["deniedDomains"] = own + _options_denied_domains
 
 
 # ── needs_user (docs/api-reference.md#action-errors, #376) ──
@@ -3762,6 +3789,7 @@ async def ws_handler(websocket):
         _close_handoff_channels(old_ws)
     extension_ws = websocket
     extension_info = {}
+    _set_options_denied_domains([])  # this extension sends its own list
     _popup_usage = {"calls": 0, "lastActivity": None}
     _tab_openers.clear()
 
@@ -3823,6 +3851,10 @@ async def ws_handler(websocket):
             if data.get("type") == "paused":  # the toolbar popup's Pause switch (#762)
                 if extension_ws is websocket:
                     extension_info["paused"] = data.get("paused") is True
+                continue
+            if data.get("type") == "deniedDomains":  # the options' denied domains (#763)
+                if extension_ws is websocket:
+                    _set_options_denied_domains(data.get("domains"))
                 continue
 
             if cmd_id and cmd_id in pending_commands:
@@ -6800,14 +6832,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
                             f"{HISTORY_MAX_DAYS_ENV} and restart the bridge: " + "; ".join(loosened))
         if widened:
             refusals.append("The navigation domains can only be tightened through the policy API; only the user "
-                            f"widens them, with {NAVIGATION_ALLOW_ENV} or {NAVIGATION_DENY_ENV} and a bridge "
-                            "restart: " + "; ".join(widened))
+                            f"widens them, in Kitsune's options or with {NAVIGATION_ALLOW_ENV} or "
+                            f"{NAVIGATION_DENY_ENV} and a bridge restart: " + "; ".join(widened))
         if refusals:
             self.send_json(403, {"error": " ".join(refusals), "code": "policy_locked", "policy": dict(_policy)})
             return
         _policy.update(history)
         _policy.update(navigation)
         if navigation:
+            # The options' list is set on the event loop: an entry saved since the check above stays in force.
+            _policy["deniedDomains"] = _policy["deniedDomains"] + [
+                d for d in _options_denied_domains if d not in _policy["deniedDomains"]]
             self.run_async(_publish_navigation_domains())
         _raise_history_url_floor(body)
         if "ask" in body: _policy["ask"] = body["ask"]

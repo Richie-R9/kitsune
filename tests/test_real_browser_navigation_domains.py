@@ -3,6 +3,9 @@
 Opt-in via real_browser_harness.py. The bridge allows only 127.0.0.1, where the fixture site
 serves; localhost reaches the same site under a host the list excludes. Every request the site
 receives is recorded with its Host header, so a test can tell that a blocked load sent nothing.
+
+#763: the options page's "Sites agents may not open" list. The page is opened in a tab and its
+Save button clicked through a frame script, so options.js stores the list as it does for the user.
 """
 from http.server import BaseHTTPRequestHandler
 import json
@@ -22,6 +25,54 @@ USER_CLOSES_TAB = """(async () => {
     if (tab.linkedBrowser.currentURI.spec === %s) win.gBrowser.removeTab(tab);
   }
   return true;
+})()"""
+
+
+# Opens the options page in a background tab, reads its denied domains, saves `save` (a string;
+# null only reads) through the page's own Save button, and closes the tab.
+OPTIONS = """(async () => {
+  const policy = WebExtensionPolicy.getByID(%(extension)s);
+  const url = `moz-extension://${policy.mozExtensionHostname}/options/options.html`;
+  const win = Services.wm.getMostRecentWindow('navigator:browser');
+  const sleep = ms => new Promise(resolve => win.setTimeout(resolve, ms));
+  const tab = win.gBrowser.addTab(url, {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+                                        inBackground: true});
+  try {
+    for (let i = 0; i < 100 && tab.linkedBrowser.currentURI.spec !== url; i++) await sleep(100);
+    const name = 'kitsune-e2e-options-' + Math.random();
+    const frame = (name, save) => {
+      const text = id => content.document.getElementById(id)?.textContent;
+      const read = () => ({ value: content.document.getElementById('denied-domains').value,
+        status: text('denied-domains-saved'), bridge: text('bridge-domains') });
+      const answer = () => {
+        // options.js writes the bridge's line once it has read the stored list and asked the background page.
+        if (content.document.readyState !== 'complete' || !text('bridge-domains')) return content.setTimeout(answer, 50);
+        const before = read();
+        if (save === null) return sendAsyncMessage(name, { before, after: before });
+        content.document.getElementById('denied-domains').value = save;
+        content.document.getElementById('denied-domains-save').click();
+        const saved = () => (text('denied-domains-saved')
+          ? content.setTimeout(() => sendAsyncMessage(name, { before, after: read() }), 300) : content.setTimeout(saved, 50));
+        saved();
+      };
+      answer();
+    };
+    let listener;
+    const reply = new Promise((resolve, reject) => {
+      listener = message => resolve(message.data);
+      win.setTimeout(() => reject(new Error('the options page frame script did not answer')), 10000);
+    });
+    tab.linkedBrowser.messageManager.addMessageListener(name, listener);
+    tab.linkedBrowser.messageManager.loadFrameScript('data:,' + encodeURIComponent(
+      `(${frame})(${JSON.stringify(name)}, ${JSON.stringify(%(save)s)})`), false);
+    try {
+      return await reply;
+    } finally {
+      tab.linkedBrowser.messageManager.removeMessageListener(name, listener);
+    }
+  } finally {
+    win.gBrowser.removeTab(tab);
+  }
 })()"""
 
 
@@ -60,6 +111,7 @@ class _Site(BaseHTTPRequestHandler):
 
 class _NavigationDomainCase(harness.RealBrowserTestCase):
     BRIDGE_ENV = {"KITSUNE_ALLOWED_DOMAINS": "127.0.0.1"}
+    LISTS = (["127.0.0.1"], [])  # the allowed and denied domains a refusal reports
 
     @classmethod
     def setUpClass(cls):
@@ -90,8 +142,8 @@ class _NavigationDomainCase(harness.RealBrowserTestCase):
         self.assert_error(result, "domain_not_allowed", False)
         state = result["state"]
         self.assertEqual(state["url"], self.other + path, result)
-        self.assertEqual((state["allowedDomains"], state["deniedDomains"]), (["127.0.0.1"], []), result)
-        self.assertIn("KITSUNE_ALLOWED_DOMAINS", result["hint"])
+        self.assertEqual((state["allowedDomains"], state["deniedDomains"]), self.LISTS, result)
+        self.assertIn("Kitsune's options, or KITSUNE_ALLOWED_DOMAINS", result["hint"])
 
     def parent(self, script, *args):
         debugger = harness.RemoteDebugger(self.browser.rdp_port)
@@ -240,6 +292,140 @@ class RealBrowserNavigationDomainHistoryTests(_NavigationDomainCase):
         self.assertEqual((result["state"]["url"], result["state"]["deniedDomains"]), (cached, ["localhost"]))
         self.wait_for_url(tab, first)
         self.assertEqual(len(self.localhost_requests()), sent, "nothing was sent to the denied host")
+
+
+class _OptionsDeniedDomainCase(_NavigationDomainCase):
+    """The user denies localhost, the fixture site's other host, on the options page (#763)."""
+
+    BRIDGE_ENV = {}
+    LISTS = ([], ["localhost"])
+
+    def options(self, save=None):
+        """The options page's list before and after saving `save` there (None only reads)."""
+        return self.parent(OPTIONS % {"extension": json.dumps(harness.EXTENSION_ID), "save": json.dumps(save)})
+
+    def user_denies(self, text, in_force):
+        """Save text as the options page's list; the bridge then reports in_force as the denied domains."""
+        page = self.options(text)
+        self.assertEqual(page["after"]["status"], "Saved.", page)
+        self.wait_for_denied(in_force)
+        return page
+
+    def wait_for_denied(self, domains):
+        deadline = time.monotonic() + 10
+        while (status := self.call("/api/status")).get("deniedDomains", []) != domains:
+            self.assertLess(time.monotonic(), deadline, status)
+            time.sleep(0.1)
+        self.assertEqual(self.call("/api/get-policy")["deniedDomains"], domains)
+
+    def assert_agent_tabs_refuse_localhost(self):
+        """new_tab, navigate, a link click and a redirect: nothing reaches the denied host."""
+        sent = self.localhost_requests()
+        before = {t["id"] for t in self.call("/api/tabs")["tabs"]}
+        status, result = self.post("/api/new-tab", {"url": self.other + "/new", "wait": True})
+        self.assertEqual(status, 403)
+        self.assert_blocked(result, "/new")
+        self.assertEqual({t["id"] for t in self.call("/api/tabs")["tabs"]}, before, "no tab opened")
+        tab = self.open_tab(self.site.origin + "/page")
+        status, result = self.post("/api/navigate", {"url": self.other + "/nav", "tabId": tab})
+        self.assertEqual(status, 403)
+        self.assert_blocked(result, "/nav")
+        result = self.call("/api/click", {"tabId": tab, "selector": "#away"})
+        self.assert_blocked(result, "/away")
+        self.assertEqual(result["state"]["tabId"], tab)
+        self.assert_blocked(self.call("/api/navigate", {"url": self.site.origin + "/redirect", "tabId": tab}),
+                            "/redirected")
+        self.assertNotIn("localhost", self.tab(tab)["url"])
+        self.assertEqual(self.localhost_requests(), sent)
+
+
+class RealBrowserOptionsDeniedDomainTests(_OptionsDeniedDomainCase):
+    def test_a_domain_added_in_the_options_is_refused_until_it_is_removed(self):
+        self.addCleanup(self.options, "")
+        started = self.bridge.status()
+        tab = self.open_tab(self.site.origin + "/page")
+        self.assert_ok(self.call("/api/navigate", {"url": self.other + "/before", "tabId": tab}))
+        self.assertNotIn("deniedDomains", started)
+        page = self.user_denies(" LocalHost \n", ["localhost"])
+        self.assertEqual((page["before"]["value"], page["after"]["value"]), ("", "localhost"))
+        self.assert_agent_tabs_refuse_localhost()
+        # The user's own tab loads the denied site.
+        url = self.other + "/users-own"
+        self.parent(USER_OPENS_TAB, url)
+        self.addCleanup(self.parent, USER_CLOSES_TAB, url)
+        deadline = time.monotonic() + 15
+        while not any(t["url"] == url and t["title"] == "/users-own" for t in self.call("/api/tabs")["tabs"]):
+            self.assertLess(time.monotonic(), deadline, "the user's tab did not load")
+            time.sleep(0.1)
+        # An entry the options page refuses is named and changes nothing.
+        refused = self.options("localhost\nhttps://x.test/")["after"]
+        self.assertEqual(refused["status"],
+                         "Not saved: https://x.test/ is not a domain (write example.com; subdomains match too).")
+        self.assertEqual(self.options()["after"]["value"], "localhost")
+        # Removing it lifts the limit at once: the same bridge and the same extension connection.
+        self.user_denies("", [])
+        self.assert_ok(self.call("/api/navigate", {"url": self.other + "/after", "tabId": tab}))
+        self.assert_ok(self.call("/api/navigate", {"url": self.site.origin + "/page", "tabId": tab}))
+        self.assert_ok(self.call("/api/click", {"tabId": tab, "selector": "#away"}))
+        self.assertIn("/away", self.localhost_requests())
+        ended = self.bridge.status()
+        self.assertEqual(ended["extension_generation"], started["extension_generation"], "nothing reconnected")
+        self.assertNotIn("deniedDomains", ended)
+
+    def test_the_list_survives_an_extension_reload(self):
+        self.addCleanup(self.options, "")
+        self.user_denies("localhost", ["localhost"])
+        generation = self.bridge.status()["extension_generation"]
+        self.assert_ok(self.call("/api/reload-extension", {}))
+        self.wait_for_extension(after_generation=generation)
+        # The reloaded extension read the list from its storage and sent it to the bridge again.
+        self.wait_for_denied(["localhost"])
+        self.assertEqual(self.options()["after"]["value"], "localhost")
+        self.assert_agent_tabs_refuse_localhost()
+
+    def test_the_list_survives_a_browser_restart(self):
+        self.user_denies("localhost", ["localhost"])
+        debugger = harness.RemoteDebugger(self.browser.rdp_port)
+        try:
+            debugger.evaluate_in_parent(
+                "(setTimeout(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit), 100), true)")
+        finally:
+            debugger.close()
+        self.browser.process.wait(timeout=60)
+        generation = self.bridge.status()["extension_generation"]
+        # The extension is a temporary add-on, so the restart installs it again; its storage stays.
+        self.browser.start()
+        self.wait_for_extension(after_generation=generation)
+        self.addCleanup(self.options, "")
+        self.wait_for_denied(["localhost"])
+        self.assert_agent_tabs_refuse_localhost()
+
+
+class RealBrowserOptionsAndEnvironmentDomainTests(_OptionsDeniedDomainCase):
+    """The environment's lists and the options' list apply together."""
+
+    BRIDGE_ENV = {"KITSUNE_ALLOWED_DOMAINS": "127.0.0.1,localhost", "KITSUNE_DENIED_DOMAINS": "denied.test"}
+    LISTS = (["127.0.0.1", "localhost"], ["denied.test", "localhost"])
+
+    def test_an_options_entry_denies_a_domain_the_environment_allows(self):
+        self.addCleanup(self.options, "")
+        tab = self.open_tab(self.site.origin + "/page")
+        self.assert_ok(self.call("/api/navigate", {"url": self.other + "/before", "tabId": tab}))
+        # The options page shows the environment's lists, which it cannot change.
+        page = self.user_denies("localhost", ["denied.test", "localhost"])
+        for when in ("before", "after"):
+            self.assertTrue(page[when]["bridge"].endswith("Allowed: 127.0.0.1, localhost. Denied: denied.test."), page)
+        self.assertEqual(self.call("/api/status")["allowedDomains"], ["127.0.0.1", "localhost"])
+        self.assert_agent_tabs_refuse_localhost()
+        # The environment's denied domain still applies, and an agent can drop neither.
+        status, result = self.post("/api/new-tab", {"url": "http://www.denied.test/"})
+        self.assertEqual((status, result["code"], result["state"]["deniedDomains"]),
+                         (403, "domain_not_allowed", ["denied.test", "localhost"]), result)
+        for kept in ("denied.test", "localhost"):
+            status, result = self.post("/api/set-policy", {"deniedDomains": [kept]})
+            self.assertEqual((status, result["code"]), (403, "policy_locked"), result)
+        self.user_denies("", ["denied.test"])
+        self.assert_ok(self.call("/api/navigate", {"url": self.other + "/after", "tabId": tab}))
 
 
 class RealBrowserNavigationDomainPopupTests(_NavigationDomainCase):

@@ -76,6 +76,52 @@ browser.permissions.onAdded.addListener(showPermissions);
 browser.permissions.onRemoved.addListener(showPermissions);
 showPermissions();
 
+// Denied domains (#763): the sites agent tabs never load. background.js reads DENIED_DOMAINS_KEY
+// when it starts and when it changes, enforces the list and sends it to the bridge. Entries follow
+// the bridge's rules for KITSUNE_DENIED_DOMAINS (_history_domains in src/kitsune/bridge.py).
+const DENIED_DOMAINS_KEY = 'deniedDomains';
+const DOMAIN_PATTERN = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
+const deniedBox = document.getElementById('denied-domains');
+const deniedSaved = document.getElementById('denied-domains-saved');
+const bridgeDomains = document.getElementById('bridge-domains');
+
+function parseDomains(text) {
+  const domains = [], invalid = [];
+  for (const entry of text.split(/[\n,]/).map(entry => entry.trim())) {
+    const domain = entry.toLowerCase().replace(/^\*\./, '').replace(/^\.+|\.+$/g, '');
+    if (!domain) continue;
+    if (!DOMAIN_PATTERN.test(domain)) invalid.push(entry);
+    else if (!domains.includes(domain)) domains.push(domain);
+  }
+  return { domains, invalid };
+}
+
+async function showDeniedDomains() {
+  const stored = await browser.storage.local.get(DENIED_DOMAINS_KEY).catch(() => ({}));
+  deniedBox.value = (Array.isArray(stored[DENIED_DOMAINS_KEY]) ? stored[DENIED_DOMAINS_KEY] : []).join('\n');
+  // The bridge's lists cannot be changed here; they are shown so every limit in force is visible.
+  const bridge = await browser.runtime?.sendMessage?.({ action: 'bridgeNavigationDomains' }).catch(() => null);
+  const environment = 'the MCP client\'s environment (KITSUNE_ALLOWED_DOMAINS, KITSUNE_DENIED_DOMAINS)';
+  bridgeDomains.textContent = !bridge
+    ? `Limits from ${environment} show here once a Kitsune bridge has connected.`
+    : !bridge.allowedDomains.length && !bridge.deniedDomains.length ? `No other limit is set in ${environment}.`
+      : `Also in force, from ${environment} or tightened by an agent, and not changed here. ` +
+        `Allowed: ${bridge.allowedDomains.join(', ') || 'all sites'}. Denied: ${bridge.deniedDomains.join(', ') || 'none'}.`;
+}
+
+document.getElementById('denied-domains-save').addEventListener('click', async () => {
+  const { domains, invalid } = parseDomains(deniedBox.value);
+  if (invalid.length) {
+    deniedSaved.textContent = `Not saved: ${invalid.join(', ')} ${invalid.length > 1 ? 'are not domains' : 'is not a domain'} ` +
+      '(write example.com; subdomains match too).';
+    return;
+  }
+  await browser.storage.local.set({ [DENIED_DOMAINS_KEY]: domains });
+  deniedSaved.textContent = 'Saved.';
+  await showDeniedDomains();
+});
+showDeniedDomains();
+
 // Agent tab groups (#742): background.js reads GROUP_AGENT_TABS_KEY (absent: on) when a tab
 // becomes the agent's. Zen and browsers without tab groups never group, so the box is off there.
 const GROUP_AGENT_TABS_KEY = 'groupAgentTabs';

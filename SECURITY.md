@@ -20,8 +20,8 @@ one of the protections:
 - a web page calling the bridge's local HTTP API (the bearer token, and the `Host` check
   against DNS rebinding);
 - a web page posing as the extension on the bridge's WebSocket (the extension-origin check);
-- an agent tab loading a page that `KITSUNE_ALLOWED_DOMAINS` or `KITSUNE_DENIED_DOMAINS` should
-  have stopped, in the cases the guide's
+- an agent tab loading a page that `KITSUNE_ALLOWED_DOMAINS`, `KITSUNE_DENIED_DOMAINS` or the
+  denied list in Kitsune's options should have stopped, in the cases the guide's
   [Navigation domains](https://junyeong-nero.github.io/kitsune/docs/security/#navigation-domains)
   section says are refused or cancelled;
 - a password or ID given to `kitsune login`, or a value the audit log redacts, showing up in a

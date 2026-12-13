@@ -80,6 +80,14 @@ An entry matches a host that is the entry or ends in `.` and the entry: `example
 address. A denied domain wins. An empty allowed list allows every domain but the denied ones. An
 invalid value stops the bridge at startup with the variable's name.
 
+You can also deny sites in the browser: about:addons → Kitsune → Options, **Sites agents may not
+open**, one domain per line, matched the same way. Saving applies the list at once, with no
+restart, and removing an entry lifts it at once. The list is kept in that browser profile, across
+restarts, and applies while no bridge is connected. An invalid entry is named and nothing is
+saved. These sites are denied besides the environment's; the page shows the bridge's lists but
+cannot change them, so nothing there widens a limit. The allowed list is set in the environment
+only.
+
 The limit applies to top-level `http(s)` loads in the agent's tabs, and in your tabs while you have
 handed them over. `browser_tabs` new, `browser_navigate` and duplicating a tab to or of another
 domain are refused before anything is sent. Every other load is cancelled by the extension before
@@ -97,9 +105,11 @@ to that tab (a `browser_run_python` result lists them in `navigation_warnings`, 
 `operation` index, since a read such as `tab.text()` returns only its value); after a [terminal sign-in](api-reference.md#terminal-sign-in), whose result goes to
 your terminal, the agent's next call to that tab carries it. A blocked popup stays open
 as an empty agent tab; close it by `state.tabId`. `browser_status` and `browser_get_policy` show
-the lists. `browser_set_policy(allowed_domains=..., denied_domains=...)` can only tighten them: add
-denied domains, or narrow the allowed list. Anything else fails with `policy_locked`; only you
-widen them, through the environment.
+the lists in force, the options' sites among the denied domains.
+`browser_set_policy(allowed_domains=..., denied_domains=...)` can only tighten them: add denied
+domains, or narrow the allowed list. Anything else fails with `policy_locked`; only you widen
+them, in the options or through the environment. A domain an agent added stays until the bridge
+restarts.
 
 It limits where the agent goes, not every request a page makes:
 
