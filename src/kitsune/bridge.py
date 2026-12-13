@@ -116,7 +116,7 @@ AUTH_TOKEN = _load_or_create_token()
 # ── State ──
 extension_ws = None  # WebSocket connection to extension
 extension_ws_generation = 0
-extension_info = {}  # {"version", "build", "sourceHash", "manifestHash"} from hello, "browser" from state
+extension_info = {}  # {"version", "build", "sourceHash", "manifestHash"} from hello, "browser" from state, "paused"
 _popup_usage = {"calls": 0, "lastActivity": None}  # current extension connection; never persisted
 pending_commands = {}  # id -> {"future": asyncio.Future, "ws": websocket, ...}
 command_counter = 0
@@ -296,6 +296,8 @@ async def _ask_tool_in_browser(tool, summary=""):
     if isinstance(result, dict) and result.get("ok") is True:
         _record_tool_approval(tool, result)
         return None
+    if isinstance(result, dict) and result.get("code") == "paused_by_user":  # nothing was asked (#762)
+        return result
     decision = ((result or {}).get("state") or {}).get("decision") if isinstance(result, dict) else None
     return _tool_approval_error(tool, decision or "cancelled")
 
@@ -1466,6 +1468,8 @@ def _target_window(point):
 def _focus_check_click(point, focus, title, process, restore_pointer, button="left", click_count=1, modifiers=(),
                        hold=0.0):
     """(focused, click result or refusal) for an OS click at a screenPoint result; blocking."""
+    if refusal := _paused_error():  # the user paused after the extension answered (#762)
+        return None, refusal
     window = _target_window(point)
     focused = _focus_browser_window(title or point.get("title", ""), process, window) if focus else None
     refusal = _browser_not_at_point(point["screenX"], point["screenY"], process, focused,
@@ -1667,6 +1671,8 @@ def _mac_drag_screen(start, end, steps):
 
 def _focus_check_drag(start, end, focus, process, steps):
     """(focused, drag result or refusal) for an OS drag between two screenPoint results; blocking."""
+    if refusal := _paused_error():  # the user paused after the extension answered (#762)
+        return None, refusal
     focused = _focus_browser_window(start.get("title", ""), process) if focus else None
     window = _target_window(start)
     for point, wait in ((start, BROWSER_AT_POINT_WAIT if focus else 0.0), (end, 0.0)):
@@ -2038,6 +2044,10 @@ async def _trusted_keys(params, units, post_unit):
         if isinstance(prepared, dict) and prepared.get("error"):
             return prepared
         for unit in units:
+            if refusal := _paused_error():  # the user paused while it typed (#762)
+                return {**refusal, "error": f"Paused by the user while typing; {sent} of {len(units)} keys were sent, "
+                                           "nothing more was typed",
+                        "state": {**refusal["state"], "keysSent": sent}}
             if not front or await asyncio.to_thread(frontmost) != front:
                 return _trusted_key_stopped("not_frontmost", sent, "Another app or window came to the front; nothing "
                                             "more was typed. Ask the user to leave the browser in front, then retry.")
@@ -2247,11 +2257,12 @@ _REPEAT_UNSAFE_ACTIONS = WRITE_ACTIONS | {"uploadCommit", "focusElement", "blurE
 # browser permission (permission_required), until the container step names a batch action
 # (unknown_action), until the navigation names a URL that parses (invalid_url), or because the
 # target is not what the action sets (wrong_element_type), its <select> has no such option
-# (no_such_option) or the Chrome build cannot capture a tab that is not shown (background_tab).
+# (no_such_option), the Chrome build cannot capture a tab that is not shown (background_tab), or until
+# the user turns Pause off (paused_by_user).
 _PERSISTENT_FAILURE_CODES = {"error_page", "ambiguous_target", "unsupported_selector", "needs_user", "user_tab",
                              "user_tab_read_only", "invalid_tab_id", "invalid_window_id", "window_unavailable",
                              "invalid_coordinates", "permission_required", "unknown_action", "invalid_url",
-                             "wrong_element_type", "no_such_option", "background_tab"}
+                             "wrong_element_type", "no_such_option", "background_tab", "paused_by_user"}
 
 
 def _url_matches(pattern, url, flags=0):
@@ -2293,6 +2304,10 @@ def _normalize_window_target(action, params):
 
 def _check_policy(action, params):
     """Return error dict if action/url violates current policy, else None."""
+    # Pause (#762). requestTab goes on to the extension, which refuses a new request and an approval
+    # by token, and takes the MCP server's wait for, or decline of, one the user already has.
+    if action != "requestTab" and (refused := _paused_error()):
+        return refused
     if invalid := _normalize_tab_target(params) or _normalize_window_target(action, params):
         return invalid
     # Agent JavaScript (an if/while condition, waitForResult, syncBarrier) is refused like js.
@@ -2313,6 +2328,31 @@ def _check_policy(action, params):
         if allow and not any(_url_matches(pat, url) for pat in allow):
             return {"error": f"URL not in allowlist: {url}"}
     return None
+
+
+# ── Pause (#762, docs/your-tabs.md#pause) ──
+# The toolbar popup's Pause switch: the extension refuses every agent command and tells the bridge
+# on connect and on change (ws_handler, extension_info["paused"]). The bridge refuses what it admits
+# (_check_policy) before any approval is asked, and what never reaches the extension: OS input, also
+# when the user pauses while it is prepared or typed, and a terminal sign-in. Nothing here sets the
+# state: no route, and no policy field.
+# Also in extension/background/background.js (PAUSED_HINT).
+PAUSED_HINT = ("The user paused Kitsune in the browser's toolbar popup, and only they can resume it there. "
+               "Tell the user and wait; do not retry, open other tabs or work around it.")
+
+
+def _paused_error():
+    """The refusal of a command while the user has Kitsune paused, else None."""
+    if extension_info.get("paused") is not True:
+        return None
+    return _action_error("Kitsune is paused by the user; nothing was done", "paused_by_user", retryable=False,
+                         hint=PAUSED_HINT, paused=True)
+
+
+# Routes that start agent work without one admitted action: a container whose steps would each be
+# refused inside a 200 reply, keep-alive pings, a tab pool, and a page text the cache would answer.
+PAUSED_ROUTES = frozenset({"/api/batch", "/api/workflow", "/api/retry", "/api/broadcast", "/api/keep-alive",
+                           "/api/tab-pool", "/api/pool-acquire", "/api/page-text"})
 
 
 # ── History and bookmark lookup (#140, docs/api-reference.md#history-and-bookmarks) ──
@@ -2857,6 +2897,10 @@ async def _credentials(body):
     if op == "decline":
         await _decline_credentials(entry)
         return {"ok": True}
+    if _paused_error():  # #762: refused before the user types anything; the request stays pending
+        return _credential_error("Kitsune is paused; nothing was typed into the page", "paused_by_user",
+                                 "Turn Pause off in the Kitsune toolbar popup, then run this command again.",
+                                 paused=True)
     if op == "describe":
         page = await _credential_page(entry)
         if page.get("error"):
@@ -3775,6 +3819,10 @@ async def ws_handler(websocket):
             if data.get("type") == "approvals":
                 if extension_ws is websocket:
                     _set_approval_tools(data.get("tools"))
+                continue
+            if data.get("type") == "paused":  # the toolbar popup's Pause switch (#762)
+                if extension_ws is websocket:
+                    extension_info["paused"] = data.get("paused") is True
                 continue
 
             if cmd_id and cmd_id in pending_commands:
@@ -5885,6 +5933,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self.refuse(403, _tool_approval_error(tool))
                 return
             handler = routes.get(path)
+            if handler and path in PAUSED_ROUTES and (paused := _paused_error()):
+                self.refuse(403, paused)
+                return
             if handler:
                 handler()
                 self.drain_body()  # the body of a handler that answered without reading it
@@ -6090,6 +6141,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
         }
         if _policy["allowedDomains"] or _policy["deniedDomains"]:
             result.update(allowedDomains=_policy["allowedDomains"], deniedDomains=_policy["deniedDomains"])
+        if extension_info.get("paused"):  # #762: every agent command is refused until the user resumes
+            result["paused"] = True
         if parse_qs(urlsplit(self.path).query).get("diagnostics") == ["true"]:
             socket, generation, info = extension_ws, extension_ws_generation, extension_info
             runtime = info.get("runtime")

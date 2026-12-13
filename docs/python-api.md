@@ -125,6 +125,10 @@ result = tab.snapshot()
 - A load that the user's [navigation domains](security.md#navigation-domains) cancelled and that
   a reply reports as a `warning` is listed in `navigation_warnings` (the last 5, each with its
   `operation` index), since a read such as `tab.text()` returns only its value.
+- While the user has Kitsune [paused](your-tabs.md#pause), every browser call is refused with
+  `paused_by_user`, reads and `browser.batch` and the other containers too, and a script cannot
+  catch it: it stops with that `failed_operation`. Earlier operations stay done. A script called
+  while paused does not start.
 - The worker is killed 2 s after the deadline; a command already sent may still finish, so read
   the page before writing again.
 - `help(tab.query)` prints a method's signature. A `Tab` or `Browser` call with unknown, missing or
@@ -414,6 +418,10 @@ browser = kitsune.connect(confirm=ask)
 ```
 
 User-tab writes fail with `user_tab_read_only` instead; tokens don't override tab permissions.
+
+While the user has Kitsune [paused](your-tabs.md#pause) in the toolbar popup, every call that
+reaches the browser raises `KitsuneError` with code `paused_by_user`; `browser.status()` still
+answers, with `paused: True`.
 
 ## The bridge
 

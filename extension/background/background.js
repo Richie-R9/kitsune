@@ -648,7 +648,8 @@ function declineSignIn(code) {
 function handoffBadge() {
   const count = [...handoffRequests.values()].filter(popupAsks).length +
     [...toolApprovalRequests.values()].filter(toolPopupAsks).length + pendingSignIns().length;
-  browser.browserAction?.setBadgeText({ text: count ? String(count) : '' });
+  // Paused (#762) with nothing pending shows its mark; a count stays, on the paused badge colour.
+  browser.browserAction?.setBadgeText({ text: count ? String(count) : paused ? PAUSED_BADGE : '' });
 }
 function finishHandoff(request, result, keep = false) {
   clearTimeout(request.timer);
@@ -1203,6 +1204,9 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     if (msg.action === 'toolApprovalDecision') return Promise.resolve(toolApprovalDecision(msg.id, msg.decision));
     if (msg.action === 'signIns') return Promise.resolve(pendingSignIns());
     if (msg.action === 'signInDecline') return Promise.resolve(declineSignIn(msg.code));
+    // Pause (#762): only the popup reads and sets it.
+    if (msg.action === 'paused') return pausedLoaded.then(() => ({ paused }));
+    if (msg.action === 'setPaused') return pausedLoaded.then(() => setPaused(msg.paused));
   }
   if (fromPopup && msg.action === 'agentTabCount') return agentTabCount();
   if (fromPopup && msg.action === 'closeAgentTabs') return closeAgentTabs();
@@ -1298,6 +1302,7 @@ function connect() {
         sourceHash, manifestHash, popupUsage: true, signIns: true, navigationDomains: true }));
       sendBrowserState();
       sendApprovalTools().catch(() => {});
+      pausedLoaded.then(() => paused && sendPaused()); // Pause (#762): a new connection starts unpaused
       sendBrowserInfo(socket);
       startHeartbeat();
       injectAllTabs(); // Inject content scripts into all existing tabs
@@ -1732,8 +1737,64 @@ function reportBlockedNavigation(params, result, since) {
   return result;
 }
 
+// ── Pause (#762, docs/your-tabs.md#pause) ──
+// The toolbar popup's Pause switch. While it is on, handleCommand refuses every agent command with
+// paused_by_user before anything else looks at it. storage.local keeps the state, so an extension
+// reload or a browser restart does not resume an agent the user paused. Only the popup's setPaused
+// message changes it: the stored value is read once, when the background starts. The bridge is told
+// on connect and on change, and refuses what never comes here (OS input, a terminal sign-in).
+// Kept next to handleCommand: the node harnesses that load only this part of the file need both.
+const PAUSED_KEY = 'paused';
+const PAUSED_BADGE = '||';
+const PAUSED_BADGE_COLOR = '#b45309';
+// Also in src/kitsune/bridge.py (PAUSED_HINT).
+const PAUSED_HINT = 'The user paused Kitsune in the browser\'s toolbar popup, and only they can resume it there. ' +
+  'Tell the user and wait; do not retry, open other tabs or work around it.';
+// Not an agent's commands: the MCP server's session lifecycle, the bridge's keep-alive pings, and
+// the bridge showing the user's tab again after an OS click.
+const PAUSE_EXEMPT_ACTIONS = new Set(['openHandoffSession', 'endHandoffSession', 'keepAlive', 'restoreActiveTab']);
+let paused = false;
+const pausedLoaded = (async () => {
+  try {
+    paused = (await browser.storage.local.get(PAUSED_KEY))[PAUSED_KEY] === true;
+  } catch { /* unreadable storage: not paused */ }
+  if (paused) showPaused();
+})();
+function pausedError(command) {
+  if (!paused || PAUSE_EXEMPT_ACTIONS.has(command.action)) return null;
+  // The answer to an approval or handoff request the user already has still arrives; what it
+  // allows is refused like any other command until they resume. For a handoff that is the MCP
+  // server's wait for the popup's answer, or its decline. The token alone approves a handoff, and
+  // an agent may hold it: that repeat is refused, and the request stays until its time runs out.
+  if (command.confirmToken && (command.action === 'toolApproval' ||
+      (command.action === 'requestTab' && (command.wait === true || command.decision != null)))) return null;
+  return { error: 'Kitsune is paused by the user; nothing was done', code: 'paused_by_user', retryable: false,
+    hint: PAUSED_HINT, state: { paused: true } };
+}
+// The toolbar button says so too: its title, and a badge that keeps the pending-request count.
+function showPaused() {
+  browser.browserAction?.setTitle?.({ title: paused ? 'Kitsune (paused)' : null });
+  browser.browserAction?.setBadgeBackgroundColor?.({ color: paused ? PAUSED_BADGE_COLOR : null });
+  handoffBadge();
+}
+function sendPaused() {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'paused', paused }));
+}
+// In effect at once; a command already running finishes.
+async function setPaused(value) {
+  paused = value === true;
+  showPaused();
+  sendPaused();
+  await browser.storage.local.set({ [PAUSED_KEY]: paused });
+  return { paused };
+}
+
 async function handleCommand(command) {
   const transportEpoch = handoffTransportEpoch;
+  // Pause (#762): nothing below runs for an agent's command while the user has Kitsune paused.
+  await pausedLoaded;
+  const refusedByPause = pausedError(command);
+  if (refusedByPause) return refusedByPause;
   const params = { ...command };
   delete params[TAB_ADMISSION];
   if (params.tabId != null) {
