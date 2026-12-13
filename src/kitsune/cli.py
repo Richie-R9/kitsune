@@ -16,6 +16,8 @@ def main(argv: list[str] | None = None):
     setup = commands.add_parser("setup", help="Register Kitsune and its skill with your MCP clients")
     login = commands.add_parser("login", help="Type a sign-in an agent asked for into this terminal")
     login.add_argument("code", help="The code the agent gave you, such as abcd-efgh")
+    login.add_argument("--trusted", action="store_true",
+                       help="Type with this machine's keyboard instead of setting field values directly")
     mode = setup.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="Show clients, config paths and skills without changing them")
     mode.add_argument("--auto", action="store_true", help="Register with detected clients without prompting")
@@ -23,7 +25,7 @@ def main(argv: list[str] | None = None):
     if args.command == "login":
         from .login import main as sign_in
 
-        return sign_in(args.code)
+        return sign_in(args.code, trusted=args.trusted)
 
     from .setup import run
 

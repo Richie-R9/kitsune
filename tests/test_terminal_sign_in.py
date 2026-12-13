@@ -40,11 +40,15 @@ class SignInExtension(PageExtension):
         super().__init__()
         self.hint = SIGN_IN
         self.origin = ORIGIN
+        self.pathname = "/login"
+        self.after_pathname = "/home"
         self.steps = [["username", "password"]]
         self.form = True
         self.user_tab = False
         self.ignores = set()  # fields whose synthetic value the page does not keep
         self.after = None  # set: the needs_user hint the page shows once the sign-in is submitted
+        self.other_input = False
+        self.after_other_input = False
         self.typed = {}  # what reached the page
         self.writable = []  # whether user tabs were writable for each fillCredentials
         self.old = False  # an extension from before #717
@@ -62,9 +66,11 @@ class SignInExtension(PageExtension):
             self.sent.append((action, params))
             if self.loading:
                 self.loading -= 1
-                return {"ok": True, "origin": self.origin, "title": "Sign in", "fields": []}
-            return {"ok": True, "origin": self.origin, "title": "Sign in",
+                return {"ok": True, "origin": self.origin, "pathname": self.pathname, "title": "Sign in",
+                        "fields": [], "otherInput": False}
+            return {"ok": True, "origin": self.origin, "pathname": self.pathname, "title": "Sign in",
                     "fields": list(self.steps[0]) if self.steps else [],
+                    "otherInput": self.other_input,
                     **({"needs_user": self.hint} if self.hint else {})}
         if action != "fillCredentials":
             return await super().__call__(action, params, timeout)
@@ -75,18 +81,25 @@ class SignInExtension(PageExtension):
                     "code": "credential_origin_changed", "retryable": False,
                     "state": {"origin": self.origin, "expected": params["origin"]}}
         kinds = list(params["values"])
+        before_path = self.pathname
+        if params.get("trusted") and params.get("write") is not False:
+            return {"ok": True, "filled": [], "submitted": False, "pathname": before_path,
+                    "rejected": [{"field": kind, "target": f"s1e{index}"} for index, kind in enumerate(kinds)]}
         ignored = [kind for kind in kinds if kind in self.ignores and params.get("write") is not False]
         if ignored:
             return {"ok": True, "filled": [kind for kind in kinds if kind not in ignored], "submitted": False,
+                    "pathname": before_path,
                     "rejected": [{"field": kind, "target": f"s1e{index}"} for index, kind in enumerate(ignored)]}
         self.typed.update(params["values"])
         if not self.form:
-            return {"ok": True, "filled": kinds, "submitted": False}
+            return {"ok": True, "filled": kinds, "submitted": False, "pathname": before_path}
         self.steps.pop(0)
         self.loading = self.spinner
         if not self.steps:
             self.hint = self.after
-        return {"ok": True, "filled": kinds, "submitted": True}
+            self.pathname = self.after_pathname
+            self.other_input = self.after_other_input
+        return {"ok": True, "filled": kinds, "submitted": True, "pathname": before_path}
 
 
 class Terminal(io.StringIO):
@@ -119,7 +132,7 @@ class TerminalSignInTestCase(AskUserTestCase):
         self.seen.append(json.dumps(result))
         return result
 
-    def login(self, code, typed, confirm="y"):
+    def login(self, code, typed, confirm="y", extra_args=()):
         """Run `kitsune login code` at a terminal: confirm answers the site question, typed is what the
         user types for each field it asks for. Returns (exit status, output, prompts)."""
         asked = []
@@ -134,7 +147,7 @@ class TerminalSignInTestCase(AskUserTestCase):
         out = Terminal()
         with (patch("sys.stdin", Terminal()), patch("sys.stdout", out), contextlib.redirect_stderr(out),
               patch("builtins.input", side_effect=read), patch("getpass.getpass", side_effect=read)):
-            status = cli.main(["login", code])
+            status = cli.main(["login", code, *extra_args])
         self.seen.append(out.getvalue())
         return status, out.getvalue(), asked
 
@@ -683,6 +696,57 @@ class CommandTests(TerminalSignInTestCase):
         self.assertEqual((status, prompts), (1, []))
         self.assertIn("This sign-in code is not valid", out)
         self.assertIn("Ask the agent for a new sign-in code.", out)
+
+    def test_a_site_security_check_on_the_same_sign_in_path_reports_stayed(self):
+        # #741: Naver's post-submit receipt verification stays on the sign-in URL with a plain text input.
+        self.extension.after_pathname = "/login"
+        self.extension.after_other_input = True
+        result, asked = self.ask_sign_in()
+        code = asked["state"]["credential"]["code"]
+        status, out, _ = self.login(code, [USER, PASSWORD])
+        self.assertEqual(status, 0, out)
+        self.assertIn("stayed on the sign-in URL with another input", out)
+        self.assertNotIn("The page shows no sign-in form now.", out)
+        result, done = self.resume(asked)
+        self.assertEqual((done["via"], done["stayed"]), ("credentials", True))
+        self.assertIn("stayed on the sign-in URL", done["hint"])
+        self.assertSecretsStayedOnThePage()
+
+    def test_a_different_path_or_page_without_other_input_does_not_report_stayed(self):
+        for case, after_path, other_input in (("moved_path", "/home", True), ("spa_done", "/login", False)):
+            with self.subTest(case=case):
+                self.extension = SignInExtension()
+                self.extension.after_pathname = after_path
+                self.extension.after_other_input = other_input
+                code = self.ask_sign_in()[1]["state"]["credential"]["code"]
+                filled = self.credentials("fill", code, values={"username": USER, "password": PASSWORD})
+                self.assertEqual(filled, {"ok": True, "submitted": True})
+
+    def test_trusted_flag_types_every_field_with_the_os_keyboard(self):
+        result, asked = self.ask_sign_in()
+        code = asked["state"]["credential"]["code"]
+        typed = AsyncMock(return_value={"ok": True, "trusted": True})
+        with patch.object(bridge, "trusted_type", new=typed):
+            status, out, _ = self.login(code, [USER, PASSWORD], extra_args=("--trusted",))
+        self.assertEqual(status, 0, out)
+        self.assertIn("Typed with this machine's keyboard.", out)
+        self.assertNotIn("The page ignored a filled value", out)
+        self.assertEqual(typed.await_count, 2)
+        self.assertEqual([call.args[0]["text"] for call in typed.await_args_list], [USER, PASSWORD])
+        self.assertEqual([sent.get("trusted") for sent in self.fills()], [True, False])
+        self.assertEqual(self.resume(asked)[1]["via"], "credentials")
+        self.assertSecretsStayedOnThePage()
+
+    def test_trusted_option_validation_and_error_message(self):
+        code = self.ask_sign_in()[1]["state"]["credential"]["code"]
+        bad = self.credentials("fill", code, values={"password": PASSWORD}, trusted="yes")
+        self.assertEqual(bad["code"], "invalid_argument")
+        refusal = {"error": "No Accessibility permission", "code": "permission_required", "retryable": False}
+        with patch.object(bridge, "trusted_type", new=AsyncMock(return_value=refusal)):
+            failed = self.credentials("fill", code, values={"password": PASSWORD}, trusted=True)
+        self.assertEqual(failed["code"], "credential_not_filled")
+        self.assertIn("Typing password with the OS keyboard failed:", failed["error"])
+        self.assertNotIn("The page ignored", failed["error"])
 
 
 class RecordTests(unittest.TestCase):

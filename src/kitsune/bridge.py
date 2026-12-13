@@ -2840,7 +2840,7 @@ async def _offer_credentials(tab_id):
             "tabId": tab_id, "origin": origin, "owner": owner,
             "client": identity["clientName"] if identity else owner,
             "userTab": not (isinstance(writable, dict) and writable.get("ok") is True),
-            "status": "pending", "fills": 0, "typing": False, "submitted": False}
+            "status": "pending", "fills": 0, "typing": False, "submitted": False, "stayed": False}
     _credential_requests[code]["expires"] = now_s + CREDENTIAL_TTL
     await _publish_sign_ins()
     return {"code": code, "origin": origin, "expiresInSeconds": CREDENTIAL_TTL}
@@ -2891,7 +2891,8 @@ def _credential_status(code):
     if entry is None:
         return None
     started = entry["status"] == "pending" and entry["typing"] and entry["expires"] >= time.monotonic()
-    return {"status": "started" if started else entry["status"], "submitted": entry["submitted"]}
+    return {"status": "started" if started else entry["status"], "submitted": entry["submitted"],
+            **({"stayed": True} if entry.get("stayed") else {})}
 
 
 def _credential_error(message, code, hint, **state):
@@ -2944,6 +2945,8 @@ async def _credentials(body):
                    for value in values.values())):
         return {"error": f"values must give text for at least one of {', '.join(CREDENTIAL_FIELDS)}",
                 "code": "invalid_argument", "retryable": False}
+    if "trusted" in body and not isinstance(body["trusted"], bool):
+        return {"error": "trusted must be a boolean", "code": "invalid_argument", "retryable": False}
     if refused := _check_policy("fillCredentials", request):
         return refused
     t0 = time.time()
@@ -2952,7 +2955,8 @@ async def _credentials(body):
     writable = _user_tabs_writable.set(True)
     entry["typing"], result = True, {}
     try:
-        result = await _fill_credentials(entry, values, body.get("focus") is not False)
+        result = await _fill_credentials(entry, values, body.get("focus") is not False,
+                                         bool(body.get("trusted")))
     finally:
         _user_tabs_writable.reset(writable)
         entry["typing"] = "next" in result
@@ -2964,33 +2968,40 @@ async def _credentials(body):
     return result
 
 
-async def _fill_credentials(entry, values, focus=True):
+async def _fill_credentials(entry, values, focus=True, force_trusted=False):
     """One step of a terminal sign-in: fill, submit, and what the page asks for next. focus false leaves
     bringing the browser to the front for the OS keyboard to the caller, as trusted_type's does.
+    force_trusted types every field with the OS keyboard directly instead of setting values first (#741).
 
-    {ok, submitted}, with trusted (the fields the OS keyboard typed, where the page ignored a synthetic
-    value), next (the fields the same site shows now, for the same code), moved (the other site the
-    tab went to) and human_check. Without next the request is done. An error leaves it pending."""
-    command = {"tabId": entry["tabId"], "origin": entry["origin"], "values": values, "submit": True}
+    {ok, submitted}, with trusted (the fields the OS keyboard typed), next (the fields the same site
+    shows now, for the same code), moved (the other site the tab went to), human_check and stayed (the
+    tab stayed on the sign-in path with another editable input, such as a site security check, #741).
+    Without next the request is done. An error leaves it pending."""
+    command = {"tabId": entry["tabId"], "origin": entry["origin"], "values": values, "submit": True,
+               **({"trusted": True} if force_trusted else {})}
     entry["fills"] += 1
     filled = await send_to_extension("fillCredentials", command, timeout=30)
     if not isinstance(filled, dict) or filled.get("error"):
         return filled if isinstance(filled, dict) else {"error": "invalid extension reply"}
+    before_path = filled.get("pathname")
     trusted = [item["field"] for item in filled.get("rejected") or []]
     for item in filled.get("rejected") or []:
         if "target" not in item:  # a code's boxes: the keyboard's focus would have to follow the page's
             return _credential_error(
+                (f"Kitsune cannot type {item['field']} into single-character boxes with the OS keyboard; "
+                 "nothing was submitted") if force_trusted else
                 f"The page ignored the {item['field']} Kitsune filled into its boxes; nothing was submitted",
                 "credential_not_filled", "Sign in on the page yourself.", field=item["field"], reason="code_boxes")
         typed = await trusted_type({"tabId": entry["tabId"], "selector": item["target"], "clear": True,
                                     "text": values[item["field"]], **({} if focus else {"focus": False})})
         if typed.get("error"):
             return _credential_error(
+                (f"Typing {item['field']} with the OS keyboard failed: {typed['error']}") if force_trusted else
                 f"The page ignored the {item['field']} Kitsune filled, and typing it with the OS keyboard failed: "
                 f"{typed['error']}", "credential_not_filled", "Sign in on the page yourself.",
                 field=item["field"], **({"reason": typed["code"]} if typed.get("code") else {}))
     if trusted:
-        filled = await send_to_extension("fillCredentials", {**command, "write": False}, timeout=30)
+        filled = await send_to_extension("fillCredentials", {**command, "write": False, "trusted": False}, timeout=30)
         if not isinstance(filled, dict) or filled.get("error"):
             return filled if isinstance(filled, dict) else {"error": "invalid extension reply"}
         if filled.get("rejected"):
@@ -3014,11 +3025,14 @@ async def _fill_credentials(entry, values, focus=True):
                 result["moved"] = page.get("origin")
         elif page.get("fields") and result["submitted"] and entry["fills"] < CREDENTIAL_MAX_FILLS:
             result["next"] = page["fields"]
+        elif (result["submitted"] and isinstance(before_path, str)
+              and page.get("pathname") == before_path and page.get("otherInput") is True):
+            result["stayed"] = True
     if "next" in result:
         # The next page may ask for a code that is still on its way to the user's phone.
         entry["expires"] = time.monotonic() + CREDENTIAL_TTL
     elif entry["status"] == "pending":  # not declined in the toolbar popup meanwhile
-        entry.update(status="done", submitted=result["submitted"])
+        entry.update(status="done", submitted=result["submitted"], stayed=bool(result.get("stayed")))
     return result
 
 

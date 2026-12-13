@@ -3734,7 +3734,11 @@ Submitted. The page shows no sign-in form now. The agent checks the page and goe
    `{ "ok": true, "answer": "done", "via": "credentials", "reason": "sign_in", "tabId": 12, … }`.
    On a client with elicitation the open prompt closes with that result. `submitted: false` is
    added when the fields were filled but the page had no form to submit, or its submit control
-   was disabled: the agent then presses the page's sign-in button.
+   was disabled: the agent then presses the page's sign-in button. `stayed: true` is added when
+   the submitted page stayed on the same sign-in URL path with another editable input (such as a
+   site's own security check) so neither the terminal nor the agent mistakes it for a completed
+   sign-in. Pass `--trusted` to `kitsune login <code> --trusted` on sites that trigger bot checks
+   unless values are typed with the OS keyboard.
 
 The fields are found in the top document and its open and closed shadow roots, among the shown,
 editable inputs:
@@ -4479,8 +4483,10 @@ or `decline`; `code` is accepted in any case, with or without its dash.
   whether the client that asked cannot write the tab.
 - `fill` takes text for at least one of `username`, `password` and `otp` (at most 1,000 characters
   each) and returns `{ ok, submitted }`, with `next` (the fields the site shows now, for another
-  `fill`), `trusted` (the fields the OS keyboard typed), `human_check` or `moved` when they apply.
-  Without `next` the code is finished. `focus: false` leaves bringing the browser to the front for
+  `fill`), `trusted` (the fields the OS keyboard typed), `human_check`, `moved`, or `stayed` (the
+  page stayed on the sign-in URL path with another editable input) when they apply.
+  Without `next` the code is finished. `trusted: true` skips setting values directly and types
+  every field with the OS keyboard. `focus: false` leaves bringing the browser to the front for
   the OS keyboard to the caller, as `/api/trusted-type`'s `focus` does; the command never sends it.
 - `decline` answers that the user will not, and finishes the code.
 
