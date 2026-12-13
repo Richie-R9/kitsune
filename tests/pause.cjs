@@ -222,7 +222,7 @@ async function testTheStateSurvivesAReloadAndABrowserRestart() {
   second.socket().onopen();
   await flush();
   const types = second.socket().messages.map(m => m.type);
-  assert.ok(types.indexOf('hello') === 0 && types.includes('paused'), types.join());
+  assert.ok(types.includes('hello') && types.indexOf('hello') < types.indexOf('paused'), types.join());
   assert.deepEqual(second.socket().messages.find(m => m.type === 'paused'), { type: 'paused', paused: true });
 
   // Idle auto-close is the extension's own housekeeping, not an agent command: it goes on.

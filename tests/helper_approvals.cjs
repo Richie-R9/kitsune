@@ -24,7 +24,10 @@ function extension(stored = {}) {
   h.decide = (sha256, decision, path = PATH) => h.popup({ action: 'helperDecision', path, sha256, decision });
   // The bridge connection, and what the extension sent over it.
   h.reported = [];
-  h.context.report = message => h.reported.push(JSON.parse(message));
+  h.context.report = message => {
+    const sent = JSON.parse(message);
+    if (sent.type === 'helperDecision') h.reported.push(sent);  // other settings report themselves too
+  };
   h.connect = () => vm.runInContext('ws = { readyState: WebSocket.OPEN, send: report, close() {} }', h.context);
   h.stored = stored;
   return h;
