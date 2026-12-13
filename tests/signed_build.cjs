@@ -15,16 +15,20 @@ function build(variant) {
   return out;
 }
 
-function loadContent(dir) {
+// storage: the extension API's storage as a content script's world has it (a configurable property),
+// or pinned there (what a browser that does not let it be removed would look like).
+function loadContent(dir, storage = 'configurable') {
   let listener;
+  const browser = { runtime: {
+    onMessage: { addListener: fn => { listener = fn; } },
+    sendMessage: () => Promise.resolve(null),
+  } };
+  Object.defineProperty(browser, 'storage', { value: { local: {} }, configurable: storage === 'configurable' });
   const context = vm.createContext({
     console, crypto: webcrypto, Event, CSS: { escape: x => x }, setTimeout,
     window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
     document: { body: {}, querySelector: () => null, querySelectorAll: () => [] },
-    browser: { runtime: {
-      onMessage: { addListener: fn => { listener = fn; } },
-      sendMessage: () => Promise.resolve(null),
-    } },
+    browser,
   });
   vm.runInContext(fs.readFileSync(path.join(dir, 'content/content.js'), 'utf8'), context);
   return msg => new Promise(resolve => {
@@ -49,6 +53,18 @@ async function main() {
 
     const devReply = await loadContent(dev)({ action: 'executeJS', code: '1 + 1' });
     assert.equal(devReply.result, '2');
+    // Agent code runs in the content script's world: the extension's storage, which holds the
+    // user's settings, is gone from it before any code can run.
+    assert.equal((await loadContent(dev)({ action: 'executeJS', code: 'typeof browser.storage' })).result, 'undefined');
+    // Where it cannot be removed, agent code is refused rather than run with it in reach.
+    const pinned = loadContent(dev, 'pinned');
+    for (const msg of [{ action: 'executeJS', code: 'typeof browser.storage' },
+      { action: 'waitForResult', code: '1', timeout: 10 }]) {
+      const reply = await pinned(msg);
+      assert.equal(reply.code, 'not_supported', JSON.stringify(reply));
+      assert.match(reply.error, /storage, which holds the user's Kitsune settings/);
+    }
+    assert.equal((await pinned({ action: 'keepAlive' })).ok, true, 'everything else works');
 
     const manifest = JSON.parse(fs.readFileSync(path.join(signed, 'manifest.json'), 'utf8'));
     const version = /^version = "(.+)"$/m.exec(fs.readFileSync('pyproject.toml', 'utf8'))[1];

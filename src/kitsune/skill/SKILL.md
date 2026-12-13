@@ -94,7 +94,7 @@ page.close()                                  # closes a tab a client opened
 
 A result's `helpers` line names Python saved for that site: run `help(helpers.<name>)` before using
 it and check what it returns. Save one (`~/.kitsune/helpers/<domain>.py`) only when the user asks;
-it loads only once they turned helpers on (`KITSUNE_HELPERS=1`, which `print(helpers)` reports).
+it loads once helpers are on (`KITSUNE_HELPERS=1`) and the user approved the file in Kitsune's popup.
 An action that started a download lists it in `downloads` (id, file name, state).
 
 ## The user's tabs
@@ -121,8 +121,8 @@ policy refuses. Printed output up to the stop is returned.
   taken effect: check the page before repeating it.
 - An approval stop's `failed_operation.recovery_tool` names a tool: call `browser_recover` with
   `action: "tool"` and that `name`. Omit `arguments` to see its schema, then pass them.
-- A result with `call` and `resume_token` continues with `browser_recover`
-  `action: "resume"`.
+- A result with `call` and `resume_token` continues with `browser_recover` `action: "resume"`.
+- `paused_by_user`: the user paused Kitsune in its toolbar popup. Tell them and wait; don't retry.
 - `domain_not_allowed`: the user limits which sites your tabs load. Don't reach the site another
   way; tell the user. A script's `navigation_warnings` lists loads stopped meanwhile.
 

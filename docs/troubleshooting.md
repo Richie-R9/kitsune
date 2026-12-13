@@ -46,7 +46,9 @@ actions of `browser_recover` ([Default tools](tools.md#default-tools)).
 | `needs_user`, `state.reason: "agent_request"` | The agent asked for help (`sign_in`, `human_check`, `trusted_input`, `other`); do it, then answer the prompt ([When the agent needs you](your-tabs.md#when-the-agent-needs-you)) |
 | `browser_resume` returns `needs_user` at once | Without elicitation resume never waits for approval; approve in chat and repeat with `confirm_token` |
 | `stale ref` | Take a fresh snapshot and use its refs |
-| `domain_not_allowed` | Nothing loaded: the site is outside `KITSUNE_ALLOWED_DOMAINS` / `KITSUNE_DENIED_DOMAINS`. Change them in the MCP client's environment, then run `kitsune-bridge stop` ([Navigation domains](security.md#navigation-domains)) |
+| `paused_by_user` | Nothing ran: **Pause agents** is on in the toolbar popup (the button shows `||`). Turn it off there; nothing else resumes ([Pause](your-tabs.md#pause)) |
+| `domain_not_allowed` | Nothing loaded: the site is under **Sites agents may not open** in the extension's options (remove it there; no restart) or outside `KITSUNE_ALLOWED_DOMAINS` / `KITSUNE_DENIED_DOMAINS` (change them in the MCP client's environment, then run `kitsune-bridge stop`). `state.deniedDomains` and the options page show the lists ([Navigation domains](security.md#navigation-domains)) |
+| `helper_not_approved` | Nothing loaded: a [site helper](python-api.md#site-helpers) file is new or changed (`state.decision: "pending"`) and waits for you in the toolbar popup. Read the file at `state.path`, then **Approve** or **Decline**. `"unchecked"`: the extension is not connected, or the file changed while it was checked |
 | Agent tabs sit in a **Kitsune** tab group | Expected in Firefox; turn it off in the extension's options ([Agent tab groups](your-tabs.md#agent-tab-groups)) |
 | Bridge updated, behavior unchanged | Reload the extension, then the affected pages |
 

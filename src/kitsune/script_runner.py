@@ -16,6 +16,7 @@ import time
 
 import anyio
 
+from . import site_helpers
 from .errors import failed
 from .script_worker import image_format
 from .tool_approvals import ROUTE_TOOLS
@@ -52,10 +53,14 @@ READ_ROUTES = frozenset({
     "/api/wait-for-element", "/api/wait-for-network-idle", "/api/wait-for-text", "/api/wait-for-title",
     "/api/wait-for-url",
 })
-# Refusals for the user's sake (approval, tab ownership, user activity, permissions): they stop a
-# script on every route, so it cannot catch its way past one.
+# Refusals for the user's sake (approval, tab ownership, user activity, permissions, the popup's
+# Pause): they stop a script on every route, so it cannot catch its way past one.
 USER_STOP_CODES = frozenset({"needs_user", "confirmation_required", "user_tab", "user_tab_read_only", "user_active",
-                             "permission_required", "host_permission_denied", "unsupported_target"})
+                             "permission_required", "host_permission_denied", "unsupported_target",
+                             "paused_by_user"})
+# A script the user's Pause stopped (#762): there is no page to inspect until they resume.
+PAUSED_HINT = ("The user paused Kitsune: tell them and wait; do not retry or work around it. Earlier operations "
+               "remain done; once they resume, run only the remaining work in a new script.")
 
 
 def _kill_tree(pid):
@@ -274,7 +279,10 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
     result is PNG or JPEG bytes (tab.screenshot(preview=True), #698) returns them under image, as
     {format, data: base64}, for the MCP server to send as image content; other bytes fail as before.
     helpers is the site helpers directory the script's helpers name loads from, None when they are
-    off (#743). used_tabs, a set, gets the id of every tab an operation named or opened.
+    off (#743). The worker asks the host for a helper (#764): the host reads the file and sends its
+    bytes only when the user approved exactly them (site_helpers.approval), else the refusal, which
+    raises in the script; uncaught, it is the script's result (code helper_not_approved, state).
+    used_tabs, a set, gets the id of every tab an operation named or opened.
     """
     if not isinstance(code, str) or not code.strip() or len(code.encode("utf-8")) > CODE_LIMIT:
         return {"error": f"code must be non-empty Python, at most {CODE_LIMIT} UTF-8 bytes",
@@ -292,6 +300,8 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
     downloads = []  # the downloads the script's actions started, each with its operation's index (#746)
     blocked = []  # domain_not_allowed warnings of the script's replies, each with its operation's index (#745)
     name_error = False  # the script ended with an uncaught NameError (#668)
+    refusals = {}  # domain -> the refusal of a site helper the script asked for (#764)
+    refused = None  # the one of them the script ended with, uncaught
 
     def operation_failed(reply):
         if len(json.dumps(reply, ensure_ascii=False).encode("utf-8")) > OUTPUT_LIMIT:
@@ -331,7 +341,7 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                 append_output(chunk.decode("utf-8", "replace"))
 
         async def events():
-            nonlocal deadline, delivered, dropped, limited, name_error
+            nonlocal deadline, delivered, dropped, limited, name_error, refused
             await send({"code": code, "tab_id": tab_id, "calls_left": OPERATION_LIMIT,
                         "seconds_left": deadline - time.monotonic(), "rendering_tabs": sorted(rendering_tabs or ()),
                         "helpers": helpers})
@@ -356,6 +366,9 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                     if "error" in message:
                         if message.get("uncaught_reply") and delivered is not None:
                             raise operation_failed(delivered)
+                        refused = refusals.get(message.get("helper_refused"))
+                        if refused is not None:
+                            raise _Stop(refused["code"], refused["error"], state=refused["state"])
                         before = dropped
                         name_error = message.get("name_error") is True
                         append_output(message["error"])
@@ -455,6 +468,19 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                                              "approval/help. Earlier script operations remain done; never replay them.")
                         raise operation_failed(reply)
                     await send({"reply": reply, "seconds_left": max(0, deadline - time.monotonic())})
+                elif event == "helper":
+                    domain = message.get("domain")
+                    if (helpers is None or not isinstance(domain, str)
+                            or domain not in site_helpers.available(helpers)):
+                        raise _Stop("script_protocol_error", "Invalid site helper request")
+                    checked = await asyncio.to_thread(site_helpers.approval, helpers, domain, client, load=True)
+                    if checked.get("code") == "paused_by_user":  # #762: not a refusal a script can catch
+                        raise _Stop("paused_by_user", checked["error"], state=checked.get("state"))
+                    if "source" in checked:
+                        checked = {"source": base64.b64encode(checked["source"]).decode("ascii")}
+                    else:
+                        refusals[domain] = checked
+                    await send({"helper": checked})
                 else:
                     raise _Stop("script_protocol_error", "Unknown script message")
             raise _Stop("script_error", "Python exited without returning a result")
@@ -492,12 +518,15 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
 
     if not result.get("ok"):
         # Only a needs_user stop is for browser_recover, which the server lists once a result names it (#698).
-        held = (result.get("failed_operation") or {}).get("code") == "needs_user"
+        stop = (result.get("failed_operation") or {}).get("code")
+        held = stop == "needs_user"
         result.update(ok=False, retryable=False,
                       hint="Earlier operations may have taken effect. Inspect the page; do not replay the whole script. "
                            + ("Use browser_recover action=tool for direct approval/recovery, then a new script for "
                               "remaining work." if held else "Run the remaining work in a new script."))
-        if result.get("code") in ("script_operation_limit", "script_timeout") and not _wrote(operations):
+        if "paused_by_user" in (stop, result.get("code")):
+            result["hint"] = PAUSED_HINT
+        elif result.get("code") in ("script_operation_limit", "script_timeout") and not _wrote(operations):
             # A read-only loop has nothing to inspect for partial writes (#618).
             result["hint"] = ("Nothing was written: every operation was a read or a navigation. Run the rest in "
                               "smaller batches; print or set result as you go, or in finally. browser.calls_left "
@@ -515,6 +544,10 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                               "tab.snapshot(target=..., max_depth=..., text=True) or "
                               "tab.query(CSS, fields=[...], limit=...). Filter locally and return only needed "
                               "evidence. Disclose coverage/truncation: no match in a subset is not page-wide absence.")
+        elif result.get("code") == "helper_not_approved":
+            result["hint"] = refused["hint"] + (
+                " Earlier operations may have taken effect. Inspect the page; do not replay the whole script."
+                if _wrote(operations) else "")
         elif result.get("code") == "script_error" and name_error:
             # #668: most often a name an earlier script defined; each script starts with fresh variables.
             result["hint"] = ("Variables do not carry over between scripts. Get a tab again with browser.tab(id), "

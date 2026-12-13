@@ -37,6 +37,32 @@ browser.storage.local.get(IDLE_KEY).then(stored => {
 });
 showCount();
 
+// ── Pause (#762) ──
+// The switch that refuses every agent command until it is turned off. background.js keeps the state
+// and applies it; only this popup changes it.
+const pauseSwitch = document.getElementById('pause-switch');
+const pauseNote = document.getElementById('pause-note');
+async function showPaused() {
+  const { paused } = await browser.runtime.sendMessage({ action: 'paused' });
+  pauseSwitch.checked = paused;
+  pauseSwitch.disabled = false;
+  document.getElementById('pause').className = paused ? 'pause paused' : 'pause';
+  pauseNote.textContent = paused ? 'Paused: every agent command is refused until you turn this off.'
+    : 'Refuses every agent command until you turn it off.';
+}
+pauseSwitch.addEventListener('change', async () => {
+  pauseSwitch.disabled = true;
+  let saved = true;
+  try {
+    await browser.runtime.sendMessage({ action: 'setPaused', paused: pauseSwitch.checked });
+  } catch {
+    saved = false;
+  }
+  await showPaused();
+  if (!saved) pauseNote.textContent = 'Could not save Pause. Try again.';
+});
+showPaused();
+
 async function showUsage() {
   const { connected, calls, lastActivity } = await browser.runtime.sendMessage({ action: 'popupStatus' });
   const connection = document.getElementById('connection');
@@ -208,8 +234,70 @@ async function showSignIns() {
     root.append(section);
   }
 }
+// ── Site helper approvals (#764) ──
+// Site helper files that wait for the user's approval: new ones, and ones that changed since it. A
+// card says where the file is, when it changed and its size, and whether the approval covers a notes
+// file (<domain>.md, beside it). The user reads the files there: their content is not shown here.
+// Domain and path are text only.
+let helperState = '';
+let helperBusy = 0;
+async function showHelperApprovals() {
+  const pending = await browser.runtime.sendMessage({ action: 'helperApprovals' });
+  const serialized = JSON.stringify(pending);
+  if (helperBusy || serialized === helperState) return;
+  helperState = serialized;
+  const root = document.getElementById('helper-approvals');
+  root.replaceChildren();
+  for (const record of pending) {
+    const section = document.createElement('section');
+    section.className = 'handoff';
+    for (const [tag, className, text] of [
+      ['p', 'handoff-label', 'Site helper'],
+      ['h3', '', record.domain],
+      ['p', 'handoff-url', record.path],
+      ['p', 'handoff-url', `Changed ${new Date(record.modified).toLocaleString()} · ${record.size.toLocaleString()} bytes` +
+        (record.notes == null ? '' : ` · with notes ${record.domain}.md, ${record.notes.toLocaleString()} bytes`)],
+      ['p', 'handoff-reason', record.notes == null
+        ? 'Scripts on this site can run this Python file. Read it before you approve.'
+        : 'Scripts on this site can run this Python file, and agents are pointed to its notes. Read both before you approve.'],
+    ]) {
+      const line = document.createElement(tag);
+      line.className = className;
+      line.textContent = text;
+      section.append(line);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    for (const [decision, label] of [['decline', 'Decline'], ['approve', 'Approve']]) {
+      const button = document.createElement('button');
+      button.className = `button${decision === 'decline' ? ' button-text' : ''}`;
+      button.textContent = label;
+      button.addEventListener('click', async () => {
+        helperBusy += 1;
+        for (const action of actions.children) action.disabled = true;
+        try {
+          await browser.runtime.sendMessage({ action: 'helperDecision', path: record.path, sha256: record.sha256,
+            decision });
+        } catch {
+          resultLine.hidden = false;
+          resultLine.textContent = 'Could not save the decision. Try again.';
+        } finally {
+          helperBusy -= 1;
+          for (const action of actions.children) action.disabled = false;
+        }
+        await showHelperApprovals();
+      });
+      actions.append(button);
+    }
+    section.append(actions);
+    root.append(section);
+  }
+}
 showToolApprovals();
+showHelperApprovals();
 showSignIns();
 showHandoffs();
 showUsage();
-setInterval(() => { showToolApprovals(); showSignIns(); showHandoffs(); showUsage(); showCount(); }, 1000);
+setInterval(() => {
+  showToolApprovals(); showHelperApprovals(); showSignIns(); showHandoffs(); showUsage(); showCount();
+}, 1000);

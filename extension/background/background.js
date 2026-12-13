@@ -645,10 +645,83 @@ function declineSignIn(code) {
   return { ok: true };
 }
 
+// ── Site helper approvals (#764) ──
+// A site helper (~/.kitsune/helpers/<domain>.py) is loaded or named only once the user approved its
+// exact content here. The bridge reads the file and sends what it read (helperApproval): its path,
+// its SHA-256, which covers the notes file <domain>.md when there is one, and their sizes and time.
+// The decisions stay in storage.local, not under ~/.kitsune, where a script can write. One record
+// per file path: { domain, path, sha256, size, notes, modified, decision }, notes the notes file's
+// size or null, decision 'pending', 'approved' or 'declined'. A file whose hash differs from its
+// record's is pending again. The popup lists the pending ones with where the file is, never its
+// code. reported false: the bridge has not been told the decision yet, for its audit log.
+const HELPER_APPROVALS_KEY = 'helperApprovals';
+const HELPER_RECORDS_MAX = 200;
+let helperRecords = null;
+let pendingHelpers = 0;
+function helperStore() {
+  helperRecords ??= Promise.resolve().then(() => browser.storage.local.get(HELPER_APPROVALS_KEY)).then(
+    stored => Array.isArray(stored[HELPER_APPROVALS_KEY]) ? stored[HELPER_APPROVALS_KEY] : [], () => []);
+  return helperRecords;
+}
+function countPendingHelpers(records) {
+  pendingHelpers = records.filter(record => record.decision === 'pending').length;
+  handoffBadge();
+}
+async function saveHelpers(records) {
+  countPendingHelpers(records);
+  await browser.storage.local.set({ [HELPER_APPROVALS_KEY]: records });
+}
+async function helperApproval(params) {
+  const { domain, path, sha256 } = params;
+  if (![domain, path, sha256].every(value => typeof value === 'string' && value)) {
+    return { error: 'domain, path and sha256 are required', code: 'invalid_argument', retryable: false };
+  }
+  const records = await helperStore();
+  let record = records.find(known => known.path === path);
+  if (record?.sha256 !== sha256) {
+    // New or changed content: an earlier decision was about other bytes.
+    record = { domain, path, sha256, size: Number(params.size) || 0,
+      notes: Number.isFinite(params.notes) ? params.notes : null, modified: Number(params.modified) || 0,
+      decision: 'pending' };
+    records.splice(0, records.length, ...records.filter(known => known.path !== path).slice(1 - HELPER_RECORDS_MAX),
+      record);
+    await saveHelpers(records);
+  }
+  return { ok: true, decision: record.decision };
+}
+async function helperApprovalPopup() {
+  return (await helperStore()).filter(record => record.decision === 'pending')
+    .map(({ domain, path, sha256, size, notes, modified }) => ({ domain, path, sha256, size, notes, modified }));
+}
+async function helperDecision(path, sha256, decision) {
+  const records = await helperStore();
+  const record = records.find(known => known.path === path && known.sha256 === sha256 && known.decision === 'pending');
+  if (!record || !['approve', 'decline'].includes(decision)) return { ok: false };
+  record.decision = decision === 'approve' ? 'approved' : 'declined';
+  record.reported = false;
+  await saveHelpers(records);
+  await reportHelperDecisions();
+  return { ok: true };
+}
+// Also when the bridge connects: a decision made without it is reported then.
+async function reportHelperDecisions() {
+  const records = await helperStore();
+  const decided = records.filter(record => record.reported === false);
+  if (!decided.length || !(ws && ws.readyState === WebSocket.OPEN)) return;
+  for (const record of decided) {
+    ws.send(JSON.stringify({ type: 'helperDecision', domain: record.domain, path: record.path,
+      sha256: record.sha256, decision: record.decision }));
+    delete record.reported;
+  }
+  await saveHelpers(records);
+}
+helperStore().then(countPendingHelpers);
+
 function handoffBadge() {
   const count = [...handoffRequests.values()].filter(popupAsks).length +
-    [...toolApprovalRequests.values()].filter(toolPopupAsks).length + pendingSignIns().length;
-  browser.browserAction?.setBadgeText({ text: count ? String(count) : '' });
+    [...toolApprovalRequests.values()].filter(toolPopupAsks).length + pendingSignIns().length + pendingHelpers;
+  // Paused (#762) with nothing pending shows its mark; a count stays, on the paused badge colour.
+  browser.browserAction?.setBadgeText({ text: count ? String(count) : paused ? PAUSED_BADGE : '' });
 }
 function finishHandoff(request, result, keep = false) {
   clearTimeout(request.timer);
@@ -1203,6 +1276,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     if (msg.action === 'toolApprovalDecision') return Promise.resolve(toolApprovalDecision(msg.id, msg.decision));
     if (msg.action === 'signIns') return Promise.resolve(pendingSignIns());
     if (msg.action === 'signInDecline') return Promise.resolve(declineSignIn(msg.code));
+    // Pause (#762): only the popup reads and sets it.
+    if (msg.action === 'paused') return pausedLoaded.then(() => ({ paused }));
+    if (msg.action === 'setPaused') return pausedLoaded.then(() => setPaused(msg.paused));
+    if (msg.action === 'helperApprovals') return helperApprovalPopup();
+    if (msg.action === 'helperDecision') return helperDecision(msg.path, msg.sha256, msg.decision);
   }
   if (fromPopup && msg.action === 'agentTabCount') return agentTabCount();
   if (fromPopup && msg.action === 'closeAgentTabs') return closeAgentTabs();
@@ -1231,6 +1309,53 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg.action === 'pointerPause') {
     const ms = Math.min(Math.max(Number(msg.ms) || 0, 0), POINTER_PAUSE_MAX_MS);
     return new Promise(resolve => setTimeout(resolve, ms, { ok: true }));
+  }
+});
+
+// ── Denied domains from the options (#763, docs/security.md#navigation-domains) ──
+// The user's "Sites agents may not open" list of the options page (storage.local), denied on top
+// of the lists the bridge sends. It is read when the extension starts, so it applies before a
+// bridge connects, and again whenever the user saves it. The bridge gets it on connect and on
+// change, to refuse explicit navigations itself and to report every domain in force.
+const OPTIONS_DENIED_DOMAINS_KEY = 'deniedDomains';
+let optionsDeniedDomains = [];
+// The bridge's lists as it last sent them (the navigationDomains message); null before the first.
+let bridgeNavigationDomains = null;
+const domainList = list => Array.isArray(list) ? list.filter(domain => typeof domain === 'string') : [];
+function applyNavigationDomains() {
+  setNavigationDomains({ ...bridgeNavigationDomains, deniedDomains:
+    [...new Set([...domainList(bridgeNavigationDomains?.deniedDomains), ...optionsDeniedDomains])] });
+}
+function setBridgeNavigationDomains(command) {
+  bridgeNavigationDomains = command;
+  applyNavigationDomains();
+}
+function sendOptionsDeniedDomains() {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'deniedDomains', domains: optionsDeniedDomains }));
+  }
+}
+async function loadOptionsDeniedDomains() {
+  if (!browser.storage?.local) return;
+  const stored = await browser.storage.local.get(OPTIONS_DENIED_DOMAINS_KEY);
+  optionsDeniedDomains = domainList(stored[OPTIONS_DENIED_DOMAINS_KEY]);
+  applyNavigationDomains();
+  sendOptionsDeniedDomains();
+}
+// Bridge commands wait for it, so none runs before the stored list applies.
+// A read that fails would leave the list unenforced without a sign; the next change reads again.
+const deniedDomainsUnread = e => console.error('[Kitsune] the denied domains could not be read:', e);
+const optionsDeniedDomainsLoaded = loadOptionsDeniedDomains().catch(deniedDomainsUnread);
+browser.storage?.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && OPTIONS_DENIED_DOMAINS_KEY in changes) loadOptionsDeniedDomains().catch(deniedDomainsUnread);
+});
+// The options page shows the bridge's lists beside its own; null while no bridge has sent any.
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (msg.action === 'bridgeNavigationDomains' && sender.id === browser.runtime.id
+      && sender.url === browser.runtime.getURL('options/options.html')) {
+    return Promise.resolve(bridgeNavigationDomains && {
+      allowedDomains: domainList(bridgeNavigationDomains.allowedDomains),
+      deniedDomains: domainList(bridgeNavigationDomains.deniedDomains) });
   }
 });
 
@@ -1298,6 +1423,9 @@ function connect() {
         sourceHash, manifestHash, popupUsage: true, signIns: true, navigationDomains: true }));
       sendBrowserState();
       sendApprovalTools().catch(() => {});
+      pausedLoaded.then(() => paused && sendPaused()); // Pause (#762): a new connection starts unpaused
+      sendOptionsDeniedDomains();
+      reportHelperDecisions().catch(() => {});
       sendBrowserInfo(socket);
       startHeartbeat();
       injectAllTabs(); // Inject content scripts into all existing tabs
@@ -1316,13 +1444,14 @@ function connect() {
           return;
         }
         if (command.type === 'navigationDomains') {
-          if (ws === socket) setNavigationDomains(command);
+          if (ws === socket) setBridgeNavigationDomains(command);
           return;
         }
         cmdId = command.id;
         console.log('[Kitsune] <<', command.action, cmdId);
         
         await agentTabsRestored;
+        await optionsDeniedDomainsLoaded;
         if (ws !== socket && ['openHandoffSession', 'requestTab', 'toolApproval'].includes(command.action)) return;
         const result = await handleCommand(command);
         
@@ -1660,7 +1789,7 @@ const blockedNavigations = new Map();
 // Also in src/kitsune/bridge.py (NAVIGATION_DOMAINS_HINT).
 const NAVIGATION_DOMAINS_HINT = 'Nothing loaded: the user\'s domain limits for agent tabs exclude this site ' +
   '(state.allowedDomains, state.deniedDomains). Only the user can change them ' +
-  '(KITSUNE_ALLOWED_DOMAINS, KITSUNE_DENIED_DOMAINS); stay on allowed sites or ask the user.';
+  '(Kitsune\'s options, or KITSUNE_ALLOWED_DOMAINS, KITSUNE_DENIED_DOMAINS); stay on allowed sites or ask the user.';
 // Actions the bridge sends on its own, which must not take a report meant for the agent, and a
 // terminal sign-in, whose result goes to the user's terminal: the agent's next call carries it.
 const NAVIGATION_REPORT_SKIP = new Set(['closeTab', 'describeTarget', 'keepAlive', 'restoreActiveTab',
@@ -1732,8 +1861,66 @@ function reportBlockedNavigation(params, result, since) {
   return result;
 }
 
+// ── Pause (#762, docs/your-tabs.md#pause) ──
+// The toolbar popup's Pause switch. While it is on, handleCommand refuses every agent command with
+// paused_by_user before anything else looks at it. storage.local keeps the state, so an extension
+// reload or a browser restart does not resume an agent the user paused. Only the popup's setPaused
+// message changes it: the stored value is read once, when the background starts. The bridge is told
+// on connect and on change, and refuses what never comes here (OS input, a terminal sign-in).
+// Kept next to handleCommand: the node harnesses that load only this part of the file need both.
+const PAUSED_KEY = 'paused';
+const PAUSED_BADGE = '||';
+const PAUSED_BADGE_COLOR = '#b45309';
+// Also in src/kitsune/bridge.py (PAUSED_HINT).
+const PAUSED_HINT = 'The user paused Kitsune in the browser\'s toolbar popup, and only they can resume it there. ' +
+  'Tell the user and wait; do not retry, open other tabs or work around it.';
+// Not an agent's commands: the MCP server's session lifecycle, the bridge's keep-alive pings, and
+// the bridge showing the user's tab again after an OS click.
+const PAUSE_EXEMPT_ACTIONS = new Set(['openHandoffSession', 'endHandoffSession', 'keepAlive', 'restoreActiveTab']);
+let paused = false;
+const pausedLoaded = (async () => {
+  try {
+    paused = (await browser.storage.local.get(PAUSED_KEY))[PAUSED_KEY] === true;
+  } catch (e) {  // unreadable storage: not paused, and said so
+    console.error('[Kitsune] the Pause state could not be read:', e);
+  }
+  if (paused) showPaused();
+})();
+function pausedError(command) {
+  if (!paused || PAUSE_EXEMPT_ACTIONS.has(command.action)) return null;
+  // The answer to an approval or handoff request the user already has still arrives; what it
+  // allows is refused like any other command until they resume. For a handoff that is the MCP
+  // server's wait for the popup's answer, or its decline. The token alone approves a handoff, and
+  // an agent may hold it: that repeat is refused, and the request stays until its time runs out.
+  if (command.confirmToken && (command.action === 'toolApproval' ||
+      (command.action === 'requestTab' && (command.wait === true || command.decision != null)))) return null;
+  return { error: 'Kitsune is paused by the user; nothing was done', code: 'paused_by_user', retryable: false,
+    hint: PAUSED_HINT, state: { paused: true } };
+}
+// The toolbar button says so too: its title, and a badge that keeps the pending-request count.
+function showPaused() {
+  browser.browserAction?.setTitle?.({ title: paused ? 'Kitsune (paused)' : null });
+  browser.browserAction?.setBadgeBackgroundColor?.({ color: paused ? PAUSED_BADGE_COLOR : null });
+  handoffBadge();
+}
+function sendPaused() {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'paused', paused }));
+}
+// In effect at once; a command already running finishes.
+async function setPaused(value) {
+  paused = value === true;
+  showPaused();
+  sendPaused();
+  await browser.storage.local.set({ [PAUSED_KEY]: paused });
+  return { paused };
+}
+
 async function handleCommand(command) {
   const transportEpoch = handoffTransportEpoch;
+  // Pause (#762): nothing below runs for an agent's command while the user has Kitsune paused.
+  await pausedLoaded;
+  const refusedByPause = pausedError(command);
+  if (refusedByPause) return refusedByPause;
   const params = { ...command };
   delete params[TAB_ADMISSION];
   if (params.tabId != null) {
@@ -2348,6 +2535,7 @@ async function dispatchCommand(command) {
     case 'endHandoffSession': return endHandoffSession(params.sessionId);
     case 'requestTab': return await requestTab(params);
     case 'toolApproval': return await toolApproval(params);
+    case 'helperApproval': return await helperApproval(params);
     case 'getTabs':      return await getOpenTabs(params.ownerId, params.sessionId);
     case 'waitForUrl':   return await waitForTabProperty('url', params);
     case 'waitForTitle': return await waitForTabProperty('title', params);

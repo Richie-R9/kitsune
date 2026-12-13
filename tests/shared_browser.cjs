@@ -23,7 +23,9 @@ const copy = value => JSON.parse(JSON.stringify(value));
 // focusOnCreate: windows.create focuses the new window despite focused: false, 'before' it resolves
 // or 'after'. sync: Zen's window sync, see windows.create and tabs.remove below.
 // Most legacy focus/activity tests explicitly use compatibility writes. Ownership tests opt back into the default.
-function harness({ onClick = () => {}, activity = {}, focusOnCreate = null, sync = false, userTabsWritable = true } = {}) {
+// storage: the browser's storage API, for the settings the background page reads from it.
+function harness({ onClick = () => {}, activity = {}, focusOnCreate = null, sync = false, userTabsWritable = true,
+  storage } = {}) {
   let now = 1000, nextId = 0, nextTab = 20;
   const timers = new Map();
   const schedule = (fn, delay) => { const id = ++nextId; timers.set(id, { fn, at: now + delay }); return id; };
@@ -196,6 +198,7 @@ function harness({ onClick = () => {}, activity = {}, focusOnCreate = null, sync
     },
     runtime: { getURL: path => `moz-extension://kitsune-test/${path}`, id: 'kitsune-test', onMessage: event(), onStartup: event(), onInstalled: event() },
     permissions: { contains: async () => true },
+    ...(storage && { storage }),
   };
   const context = vm.createContext({
     browser, URL, crypto: require('node:crypto').webcrypto, console: { log() {}, error() {} },

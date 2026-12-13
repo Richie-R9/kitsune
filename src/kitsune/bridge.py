@@ -44,7 +44,7 @@ try:
 except ImportError:
     sys.exit("websockets is not installed. Reinstall kitsune with its dependencies.")
 
-from . import bridge_control, browser_diagnostics, file_lock, login, private_files
+from . import bridge_control, browser_diagnostics, file_lock, login, private_files, site_helpers
 from . import tool_approvals
 from .task_modes import (
     APPROVAL_HEADER, APPROVER_HEADER, CALL_HEADER, CLIENT_HEADER, CLIENT_ID_PATTERN, GATEWAY_TOOL_HEADER,
@@ -116,7 +116,7 @@ AUTH_TOKEN = _load_or_create_token()
 # ── State ──
 extension_ws = None  # WebSocket connection to extension
 extension_ws_generation = 0
-extension_info = {}  # {"version", "build", "sourceHash", "manifestHash"} from hello, "browser" from state
+extension_info = {}  # {"version", "build", "sourceHash", "manifestHash"} from hello, "browser" from state, "paused"
 _popup_usage = {"calls": 0, "lastActivity": None}  # current extension connection; never persisted
 pending_commands = {}  # id -> {"future": asyncio.Future, "ws": websocket, ...}
 command_counter = 0
@@ -296,6 +296,8 @@ async def _ask_tool_in_browser(tool, summary=""):
     if isinstance(result, dict) and result.get("ok") is True:
         _record_tool_approval(tool, result)
         return None
+    if isinstance(result, dict) and result.get("code") == "paused_by_user":  # nothing was asked (#762)
+        return result
     decision = ((result or {}).get("state") or {}).get("decision") if isinstance(result, dict) else None
     return _tool_approval_error(tool, decision or "cancelled")
 
@@ -1466,6 +1468,8 @@ def _target_window(point):
 def _focus_check_click(point, focus, title, process, restore_pointer, button="left", click_count=1, modifiers=(),
                        hold=0.0):
     """(focused, click result or refusal) for an OS click at a screenPoint result; blocking."""
+    if refusal := _paused_error():  # the user paused after the extension answered (#762)
+        return None, refusal
     window = _target_window(point)
     focused = _focus_browser_window(title or point.get("title", ""), process, window) if focus else None
     refusal = _browser_not_at_point(point["screenX"], point["screenY"], process, focused,
@@ -1667,6 +1671,8 @@ def _mac_drag_screen(start, end, steps):
 
 def _focus_check_drag(start, end, focus, process, steps):
     """(focused, drag result or refusal) for an OS drag between two screenPoint results; blocking."""
+    if refusal := _paused_error():  # the user paused after the extension answered (#762)
+        return None, refusal
     focused = _focus_browser_window(start.get("title", ""), process) if focus else None
     window = _target_window(start)
     for point, wait in ((start, BROWSER_AT_POINT_WAIT if focus else 0.0), (end, 0.0)):
@@ -2038,6 +2044,10 @@ async def _trusted_keys(params, units, post_unit):
         if isinstance(prepared, dict) and prepared.get("error"):
             return prepared
         for unit in units:
+            if refusal := _paused_error():  # the user paused while it typed (#762)
+                return {**refusal, "error": f"Paused by the user while typing; {sent} of {len(units)} keys were sent, "
+                                           "nothing more was typed",
+                        "state": {**refusal["state"], "keysSent": sent}}
             if not front or await asyncio.to_thread(frontmost) != front:
                 return _trusted_key_stopped("not_frontmost", sent, "Another app or window came to the front; nothing "
                                             "more was typed. Ask the user to leave the browser in front, then retry.")
@@ -2247,11 +2257,14 @@ _REPEAT_UNSAFE_ACTIONS = WRITE_ACTIONS | {"uploadCommit", "focusElement", "blurE
 # browser permission (permission_required), until the container step names a batch action
 # (unknown_action), until the navigation names a URL that parses (invalid_url), or because the
 # target is not what the action sets (wrong_element_type), its <select> has no such option
-# (no_such_option) or the Chrome build cannot capture a tab that is not shown (background_tab).
+# (no_such_option), the Chrome build cannot capture a tab that is not shown (background_tab), until
+# the user turns Pause off (paused_by_user), or because this browser runs no agent JavaScript
+# (not_supported).
 _PERSISTENT_FAILURE_CODES = {"error_page", "ambiguous_target", "unsupported_selector", "needs_user", "user_tab",
                              "user_tab_read_only", "invalid_tab_id", "invalid_window_id", "window_unavailable",
                              "invalid_coordinates", "permission_required", "unknown_action", "invalid_url",
-                             "wrong_element_type", "no_such_option", "background_tab"}
+                             "wrong_element_type", "no_such_option", "background_tab", "paused_by_user",
+                             "not_supported"}
 
 
 def _url_matches(pattern, url, flags=0):
@@ -2293,6 +2306,10 @@ def _normalize_window_target(action, params):
 
 def _check_policy(action, params):
     """Return error dict if action/url violates current policy, else None."""
+    # Pause (#762). requestTab goes on to the extension, which refuses a new request and an approval
+    # by token, and takes the MCP server's wait for, or decline of, one the user already has.
+    if action != "requestTab" and (refused := _paused_error()):
+        return refused
     if invalid := _normalize_tab_target(params) or _normalize_window_target(action, params):
         return invalid
     # Agent JavaScript (an if/while condition, waitForResult, syncBarrier) is refused like js.
@@ -2313,6 +2330,32 @@ def _check_policy(action, params):
         if allow and not any(_url_matches(pat, url) for pat in allow):
             return {"error": f"URL not in allowlist: {url}"}
     return None
+
+
+# ── Pause (#762, docs/your-tabs.md#pause) ──
+# The toolbar popup's Pause switch: the extension refuses every agent command and tells the bridge
+# on connect and on change (ws_handler, extension_info["paused"]). The bridge refuses what it admits
+# (_check_policy) before any approval is asked, and what never reaches the extension: OS input, also
+# when the user pauses while it is prepared or typed, and a terminal sign-in. Nothing here sets the
+# state: no route, and no policy field.
+# Also in extension/background/background.js (PAUSED_HINT).
+PAUSED_HINT = ("The user paused Kitsune in the browser's toolbar popup, and only they can resume it there. "
+               "Tell the user and wait; do not retry, open other tabs or work around it.")
+
+
+def _paused_error():
+    """The refusal of a command while the user has Kitsune paused, else None."""
+    if extension_info.get("paused") is not True:
+        return None
+    return _action_error("Kitsune is paused by the user; nothing was done", "paused_by_user", retryable=False,
+                         hint=PAUSED_HINT, paused=True)
+
+
+# Routes that start agent work without one admitted action: a container whose steps would each be
+# refused inside a 200 reply, keep-alive pings, a tab pool, a page text the cache would answer, and
+# a script's load of a site helper (#764).
+PAUSED_ROUTES = frozenset({"/api/batch", "/api/workflow", "/api/retry", "/api/broadcast", "/api/keep-alive",
+                           "/api/tab-pool", "/api/pool-acquire", "/api/page-text", "/api/helper-approval"})
 
 
 # ── History and bookmark lookup (#140, docs/api-reference.md#history-and-bookmarks) ──
@@ -2503,7 +2546,8 @@ _NAVIGATION_URL_ACTIONS = {"navigate", "newTab", "createWindow"}
 # Also in extension/background/background.js (NAVIGATION_DOMAINS_HINT).
 NAVIGATION_DOMAINS_HINT = ("Nothing loaded: the user's domain limits for agent tabs exclude this site "
                            "(state.allowedDomains, state.deniedDomains). Only the user can change them "
-                           f"({NAVIGATION_ALLOW_ENV}, {NAVIGATION_DENY_ENV}); stay on allowed sites or ask the user.")
+                           f"(Kitsune's options, or {NAVIGATION_ALLOW_ENV}, {NAVIGATION_DENY_ENV}); "
+                           "stay on allowed sites or ask the user.")
 
 _policy.update(
     allowedDomains=_history_domains(os.environ.get(NAVIGATION_ALLOW_ENV, ""), NAVIGATION_ALLOW_ENV),
@@ -2560,9 +2604,35 @@ async def _publish_navigation_domains():
             if socket is extension_ws:
                 await socket.send(json.dumps({
                     "type": "navigationDomains", "allowedDomains": _policy["allowedDomains"],
-                    "deniedDomains": _policy["deniedDomains"], "viewPage": f"http://127.0.0.1:{HTTP_PORT}/view"}))
+                    "deniedDomains": _bridge_denied_domains(), "viewPage": f"http://127.0.0.1:{HTTP_PORT}/view"}))
     except websockets.exceptions.ConnectionClosed:
         pass
+
+
+# ── Denied domains from the extension's options (#763) ──
+# The user's "Sites agents may not open" list in Kitsune's options. The extension enforces it, and
+# sends it when it connects and when the user changes it. Here its domains join the bridge's own
+# (the environment's and those browser_set_policy added) in _policy["deniedDomains"], so explicit
+# navigations to them are refused and status and the policy report every denied domain in force.
+# The extension gets back only the bridge's own, so a domain the user removes there is lifted at once.
+_options_denied_domains = []  # the options' domains that the bridge's own list lacks
+
+
+def _bridge_denied_domains():
+    return [d for d in _policy["deniedDomains"] if d not in _options_denied_domains]
+
+
+def _set_options_denied_domains(domains):
+    """Replace the options' denied domains with the list the extension sent."""
+    global _options_denied_domains
+    try:
+        domains = _history_domains(domains, "the extension's denied domains")
+    except ValueError as exc:
+        _log(f"Ignored {exc}")
+        return
+    own = _bridge_denied_domains()
+    _options_denied_domains = [d for d in domains if d not in own]
+    _policy["deniedDomains"] = own + _options_denied_domains
 
 
 # ── needs_user (docs/api-reference.md#action-errors, #376) ──
@@ -2857,6 +2927,10 @@ async def _credentials(body):
     if op == "decline":
         await _decline_credentials(entry)
         return {"ok": True}
+    if _paused_error():  # #762: refused before the user types anything; the request stays pending
+        return _credential_error("Kitsune is paused; nothing was typed into the page", "paused_by_user",
+                                 "Turn Pause off in the Kitsune toolbar popup, then run this command again.",
+                                 paused=True)
     if op == "describe":
         page = await _credential_page(entry)
         if page.get("error"):
@@ -2946,6 +3020,63 @@ async def _fill_credentials(entry, values, focus=True):
     elif entry["status"] == "pending":  # not declined in the toolbar popup meanwhile
         entry.update(status="done", submitted=result["submitted"])
     return result
+
+
+# ── Site helper approvals (#764, docs/python-api.md#site-helpers) ──
+# A site helper is loaded or named only once the user approved its exact content in the toolbar popup.
+# The MCP server reads the file and sends its SHA-256 (kitsune.site_helpers.approval). The bridge reads
+# the file in its own helpers directory too and asks the extension only about what it read with that
+# hash: a caller cannot have a card shown, or an approval recorded, for a path, a size or content of
+# its choosing. The extension keeps the decisions in its storage.local, so nothing under KITSUNE_HOME,
+# where a script can write, approves a helper. The bridge records a script's loads and the user's
+# decisions in the audit log.
+_HELPER_SHA256 = _re.compile(r"[0-9a-f]{64}")
+_HELPER_DOMAIN = _re.compile(r"[^/\\\x00]{1,253}")  # a file's name in the helpers directory, never a path
+_HELPER_TEXT_CHARS = 4096
+
+
+async def _helper_approval(body):
+    """POST /api/helper-approval {domain, sha256[, load]}: what the user decided about the helper file
+    of domain, when its content (site_helpers.content) has this hash: {ok, decision: approved | pending |
+    declined}. New or changed content is pending, and the extension lists it in the popup with the
+    path, sizes and time the bridge read. decision is unchecked, and the extension is not asked, when
+    the bridge reads no such file or other content, and too_large for a file over SOURCE_LIMIT. Any
+    other reply, as without a connected extension, approves nothing. load: a script asked for the
+    module; its outcome is audited as loadHelper."""
+    domain, digest = body.get("domain"), body.get("sha256")
+    if not (isinstance(domain, str) and _HELPER_DOMAIN.fullmatch(domain)
+            and isinstance(digest, str) and _HELPER_SHA256.fullmatch(digest)):
+        return {"error": "domain (a helper file's name without .py) and sha256 (64 hex digits) are required",
+                "code": "invalid_argument", "retryable": False}
+    started = time.time()
+    directory = os.path.join(DATA_DIR, "helpers")
+    asked = {"domain": domain, "path": os.path.join(directory, domain + ".py"), "sha256": digest}
+    try:
+        read = await asyncio.to_thread(site_helpers.content, directory, domain)
+    except OSError:
+        read = None
+    if read is None or read["sha256"] != digest:
+        result = {"ok": True, "decision": "unchecked"}
+    elif len(read["source"]) > site_helpers.SOURCE_LIMIT:
+        result = {"ok": True, "decision": "too_large"}
+    else:
+        result = await _send_to_extension_raw("helperApproval", {
+            **asked, "size": len(read["source"]), "notes": None if read["notes"] is None else len(read["notes"]),
+            "modified": int(read["modified"] * 1000)}, timeout=10)
+    if body.get("load") is True:
+        reply = result if isinstance(result, dict) else {}
+        outcome = (reply.get("code") if reply.get("error") else reply.get("decision")) or "unchecked"
+        _audit("loadHelper", asked, outcome == "approved", None if outcome == "approved" else outcome,
+               (time.time() - started) * 1000)
+    return result
+
+
+def _audit_helper_decision(data):
+    """The user's Approve or Decline in the toolbar popup, as the extension reports it."""
+    params = {key: data[key][:_HELPER_TEXT_CHARS] for key in ("domain", "path", "sha256")
+              if isinstance(data.get(key), str)}
+    approved = data.get("decision") == "approved"
+    _audit("helperApproval", params, approved, None if approved else "declined", 0)
 
 
 # ── Ask-before-act (docs/api-reference.md#ask-before-act) ──
@@ -3718,6 +3849,7 @@ async def ws_handler(websocket):
         _close_handoff_channels(old_ws)
     extension_ws = websocket
     extension_info = {}
+    _set_options_denied_domains([])  # this extension sends its own list
     _popup_usage = {"calls": 0, "lastActivity": None}
     _tab_openers.clear()
 
@@ -3764,6 +3896,10 @@ async def ws_handler(websocket):
                 if extension_ws is websocket and _credential_usable(entry):
                     await _decline_credentials(entry)
                 continue
+            if data.get("type") == "helperDecision":  # the toolbar popup's answer on a site helper (#764)
+                if extension_ws is websocket:
+                    _audit_helper_decision(data)
+                continue
             if data.get("type") == "state":
                 if extension_ws is websocket:
                     extension_info["browser"] = {"windows": data.get("windows"), "allSites": data.get("allSites")}
@@ -3775,6 +3911,14 @@ async def ws_handler(websocket):
             if data.get("type") == "approvals":
                 if extension_ws is websocket:
                     _set_approval_tools(data.get("tools"))
+                continue
+            if data.get("type") == "paused":  # the toolbar popup's Pause switch (#762)
+                if extension_ws is websocket:
+                    extension_info["paused"] = data.get("paused") is True
+                continue
+            if data.get("type") == "deniedDomains":  # the options' denied domains (#763)
+                if extension_ws is websocket:
+                    _set_options_denied_domains(data.get("domains"))
                 continue
 
             if cmd_id and cmd_id in pending_commands:
@@ -5885,6 +6029,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self.refuse(403, _tool_approval_error(tool))
                 return
             handler = routes.get(path)
+            if handler and path in PAUSED_ROUTES and (paused := _paused_error()):
+                self.refuse(403, paused)
+                return
             if handler:
                 handler()
                 self.drain_body()  # the body of a handler that answered without reading it
@@ -5957,6 +6104,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             "/api/close-tab": self.handle_close_tab,
             "/api/request-tab": self.handle_request_tab,
             "/api/tool-approval": self.handle_tool_approval,
+            "/api/helper-approval": lambda: self.send_json(200, self.run_async(_helper_approval(self.read_body()))),
             "/api/switch-tab": self.handle_switch_tab,
             "/api/new-tab": self.handle_new_tab,
             "/api/wait-for-element": self.handle_wait_for_element,
@@ -6090,6 +6238,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
         }
         if _policy["allowedDomains"] or _policy["deniedDomains"]:
             result.update(allowedDomains=_policy["allowedDomains"], deniedDomains=_policy["deniedDomains"])
+        if extension_info.get("paused"):  # #762: every agent command is refused until the user resumes
+            result["paused"] = True
         if parse_qs(urlsplit(self.path).query).get("diagnostics") == ["true"]:
             socket, generation, info = extension_ws, extension_ws_generation, extension_info
             runtime = info.get("runtime")
@@ -6747,14 +6897,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
                             f"{HISTORY_MAX_DAYS_ENV} and restart the bridge: " + "; ".join(loosened))
         if widened:
             refusals.append("The navigation domains can only be tightened through the policy API; only the user "
-                            f"widens them, with {NAVIGATION_ALLOW_ENV} or {NAVIGATION_DENY_ENV} and a bridge "
-                            "restart: " + "; ".join(widened))
+                            f"widens them, in Kitsune's options or with {NAVIGATION_ALLOW_ENV} or "
+                            f"{NAVIGATION_DENY_ENV} and a bridge restart: " + "; ".join(widened))
         if refusals:
             self.send_json(403, {"error": " ".join(refusals), "code": "policy_locked", "policy": dict(_policy)})
             return
         _policy.update(history)
         _policy.update(navigation)
         if navigation:
+            # The options' list is set on the event loop: an entry saved since the check above stays in force.
+            _policy["deniedDomains"] = _policy["deniedDomains"] + [
+                d for d in _options_denied_domains if d not in _policy["deniedDomains"]]
             self.run_async(_publish_navigation_domains())
         _raise_history_url_floor(body)
         if "ask" in body: _policy["ask"] = body["ask"]

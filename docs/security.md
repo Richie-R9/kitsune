@@ -20,10 +20,15 @@ It does not protect against:
 - **Site helpers**, once you turn them on (`KITSUNE_HELPERS=1`; off by default). Scripts then load
   the Python in `~/.kitsune/helpers/` ([Site helpers](python-api.md#site-helpers)) with the same
   trust as scripts, and a script that calls a helper does not show the helper's code. This makes
-  prompt injection persistent: a page can talk an agent into saving code there, and every later
-  session on that site is pointed to that code and may run it. Nothing checks a helper's content.
-  Read the files before you rely on them; a result's `helpers` line shows when a file last changed. Delete
-  a file you don't trust, or leave helpers off.
+  prompt injection persistent: a page can talk an agent into saving code there, and a later
+  session on that site would be pointed to that code and may run it. So a file is loaded or named
+  only after you approved its exact content, notes included, in the toolbar popup, and a changed
+  file waits again.
+  Kitsune does not read the code for you: read a file before you approve it. The approval is a
+  check, not a sandbox: a script is local Python and can `exec` a file itself, and a local program
+  can reach the browser profile that holds the approvals. Decline a file you don't trust, or
+  leave helpers off. Deleting a file keeps it from loading; its card stays in the popup until you
+  decline it.
 - **Sensitive page data.** Read tools redact passwords, one-time codes, card numbers, secret-named,
   masked and autofilled fields ([Sensitive-field redaction](api-reference.md#sensitive-field-redaction)),
   but detection is heuristic and `browser_evaluate` can read anything the page can.
@@ -56,6 +61,15 @@ It does not protect against:
 Approvals, user-tab protection and `browser_set_policy` are checks, not a sandbox: local programs
 with the token are not restricted.
 
+What you set in the extension (the tools that need approval, **Sites agents may not open**, Pause,
+your decisions on site helpers) is kept in the extension's storage. Agent JavaScript on the
+developer build runs in the extension's content script, so Kitsune removes the storage API from
+there before agent code runs, and none of the extension's own pages or files loads in a frame,
+where that code could reach the API again or press the options' buttons: it cannot read or change
+these settings. A browser that does not let the API be removed gets no agent JavaScript
+(`not_supported`). Local Python is not covered: a `browser_run_python` script can reach the browser
+profile's files, like any local program.
+
 **Recommended:** use a separate browser profile with only the accounts the agent needs (no
 banking, mail or work SSO), require approval for actions you want to see first, and treat saved
 sessions, screenshots and logs as sensitive. Never paste real secrets into bug reports.
@@ -80,6 +94,14 @@ An entry matches a host that is the entry or ends in `.` and the entry: `example
 address. A denied domain wins. An empty allowed list allows every domain but the denied ones. An
 invalid value stops the bridge at startup with the variable's name.
 
+You can also deny sites in the browser: about:addons → Kitsune → Options, **Sites agents may not
+open**, one domain per line, matched the same way. Saving applies the list at once, with no
+restart, and removing an entry lifts it at once. The list is kept in that browser profile, across
+restarts, and applies while no bridge is connected. An invalid entry is named and nothing is
+saved. These sites are denied besides the environment's; the page shows the bridge's lists but
+cannot change them, so nothing there widens a limit. The allowed list is set in the environment
+only.
+
 The limit applies to top-level `http(s)` loads in the agent's tabs, and in your tabs while you have
 handed them over. `browser_tabs` new, `browser_navigate` and duplicating a tab to or of another
 domain are refused before anything is sent. Every other load is cancelled by the extension before
@@ -97,9 +119,11 @@ to that tab (a `browser_run_python` result lists them in `navigation_warnings`, 
 `operation` index, since a read such as `tab.text()` returns only its value); after a [terminal sign-in](api-reference.md#terminal-sign-in), whose result goes to
 your terminal, the agent's next call to that tab carries it. A blocked popup stays open
 as an empty agent tab; close it by `state.tabId`. `browser_status` and `browser_get_policy` show
-the lists. `browser_set_policy(allowed_domains=..., denied_domains=...)` can only tighten them: add
-denied domains, or narrow the allowed list. Anything else fails with `policy_locked`; only you
-widen them, through the environment.
+the lists in force, the options' sites among the denied domains.
+`browser_set_policy(allowed_domains=..., denied_domains=...)` can only tighten them: add denied
+domains, or narrow the allowed list. Anything else fails with `policy_locked`; only you widen
+them, in the options or through the environment. A domain an agent added stays until the bridge
+restarts.
 
 It limits where the agent goes, not every request a page makes:
 

@@ -3,7 +3,7 @@
 | Variable | Default | Meaning |
 |---|---|---|
 | `KITSUNE_SCRIPTING` | `1` | `1`: the [3 default tools](tools.md#default-tools), including `browser_run_python` (local Python, **not a sandbox**). `0`: the [legacy tool list](tools.md#core-tools) without Python |
-| `KITSUNE_HELPERS` | `0` | `1` turns on [site helpers](python-api.md#site-helpers): scripts load the Python in `~/.kitsune/helpers/` and results name it. Off, nothing there is loaded or named |
+| `KITSUNE_HELPERS` | `0` | `1` turns on [site helpers](python-api.md#site-helpers): scripts load the Python in `~/.kitsune/helpers/` and results name it, each file once you approved it in the toolbar popup. Off, nothing there is loaded or named |
 | `KITSUNE_HOME` | `~/.kitsune` (Windows: `%USERPROFILE%\.kitsune`) | Data directory (0700; on Windows a [private access list](windows.md#the-data-directory-is-private)) |
 | `KITSUNE_HTTP_PORT` | `47651` | Bridge HTTP API |
 | `KITSUNE_WS_PORT` | `47652` | Extension WebSocket. Change `WS_URL` in `extension/background/background.js` too |
@@ -17,7 +17,7 @@
 | `KITSUNE_USER_TABS` | `read-only` | `writable` lets this client write your tabs ([Protecting your tabs](your-tabs.md#protecting-your-tabs)) |
 | `KITSUNE_ASK_BEFORE_ACT` | Unset | `1` starts the bridge with [ask-before-act](your-tabs.md#ask-before-act) locked on |
 | `KITSUNE_ALLOWED_DOMAINS` | Unset (all) | Bridge: comma-separated domains agent tabs may load ([Navigation domains](security.md#navigation-domains)) |
-| `KITSUNE_DENIED_DOMAINS` | Unset | Bridge: domains agent tabs never load; wins over the allowed list. `browser_set_policy` can only tighten both |
+| `KITSUNE_DENIED_DOMAINS` | Unset | Bridge: domains agent tabs never load; wins over the allowed list. The extension's options deny more sites without a restart. `browser_set_policy` can only tighten both |
 | `KITSUNE_HISTORY_ALLOW_DOMAINS` | Unset (all) | Comma-separated domains the `history` tools may return ([History and bookmarks](api-reference.md#history-and-bookmarks)) |
 | `KITSUNE_HISTORY_DENY_DOMAINS` | Unset | Domains the `history` tools never return; wins over the allow list |
 | `KITSUNE_HISTORY_MAX_DAYS` | `30` | How far back `history` tools may look. `browser_set_policy` can only tighten these three |

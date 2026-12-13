@@ -13,7 +13,7 @@ import traceback
 
 from .browser import Browser, Tab
 from .errors import KitsuneError, TimedOut, failed
-from .site_helpers import SiteHelpers
+from .site_helpers import HelperNotApproved, SiteHelpers
 
 _INPUT = sys.stdin
 _OUTPUT = sys.stdout
@@ -104,6 +104,19 @@ class _Client:
             self.last = (endpoint, reply)
             return reply
 
+    def helper(self, domain):
+        """The bytes of a site helper as the user approved them (#764). The host reads and checks the
+        file, so the script runs what was checked. Not a browser call: it does not count as one."""
+        with _CALL_LOCK:
+            _send({"event": "helper", "domain": domain})
+            line = _INPUT.readline()
+            if not line:
+                raise RuntimeError("The script host disconnected")
+            reply = json_module.loads(line)["helper"]
+        if "source" not in reply:
+            raise HelperNotApproved(reply)
+        return base64.b64decode(reply["source"])
+
 
 class _ScriptBrowser(Browser):
     @property
@@ -182,7 +195,7 @@ def main():
                  # #568: the exceptions a failed read or wait raises, for except clauses.
                  "KitsuneError": KitsuneError, "TimedOut": TimedOut, "ScriptLimit": ScriptLimit,
                  # #743: the per-domain modules in KITSUNE_HOME/helpers, loaded on first use.
-                 "helpers": SiteHelpers(request.get("helpers"))}
+                 "helpers": SiteHelpers(request.get("helpers"), client.helper)}
     with contextlib.redirect_stdout(_Output()), contextlib.redirect_stderr(_Output()):
         try:
             exec(compile(request["code"], "<kitsune-script>", "exec"), namespace)
@@ -221,6 +234,9 @@ def main():
             # #568: an uncaught failure of the last call ends the script as that failed operation.
             uncaught_reply = isinstance(error, KitsuneError) and error.result is client.reply
             _send({"event": "done", "error": message, **({"uncaught_reply": True} if uncaught_reply else {}),
+                   # #764: an uncaught refusal to load a site helper ends the script as that refusal.
+                   **({"helper_refused": error.state.get("domain")} if isinstance(error, HelperNotApproved)
+                      else {}),
                    # #668: not UnboundLocalError, a function's own local read before assignment.
                    **({"name_error": True} if type(error) is NameError else {})})
 

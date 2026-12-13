@@ -1,5 +1,6 @@
 // #745: the bridge sends the user's navigation domains; the background page cancels a top-level
 // http(s) load outside them in an agent tab and reports it to the next command on that tab.
+// #763: the options page's denied domains apply on top of them, from storage.local.
 // Run with: node tests/navigation_domains.cjs (no browser or npm dependencies).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,9 +11,24 @@ const DOMAINS = { type: 'navigationDomains', allowedDomains: ['example.com'], de
   viewPage: 'http://127.0.0.1:47651/view' };
 
 // A harness whose browser has blocking webRequest; the bridge message arrives over the WebSocket.
-function limited(domains = DOMAINS) {
-  const h = harness({ userTabsWritable: false });
+// stored: the browser's storage.local, where the options page keeps its denied domains (#763).
+function limited(domains = DOMAINS, stored = undefined) {
+  const changed = new Set();
+  const storage = stored && {
+    local: { get: async key => (key in stored ? { [key]: stored[key] } : {}) },
+    onChanged: { addListener: fn => changed.add(fn) },
+  };
+  const h = harness({ userTabsWritable: false, storage });
+  // The options page saves its list.
+  h.userSaves = async deniedDomains => {
+    stored.deniedDomains = deniedDomains;
+    changed.forEach(fn => fn({ deniedDomains: {} }, 'local'));
+    await h.tick(0);
+  };
+  h.toBridge = [];
+  vm.runInContext('ws', h.context).send = message => h.toBridge.push(JSON.parse(message));
   vm.runInContext(fs.readFileSync('extension/background/history.js', 'utf8'), h.context);
+  vm.runInContext(fs.readFileSync('extension/background/tool-approvals.js', 'utf8'), h.context);
   const listeners = new Map();
   h.browser.webRequest = { onBeforeRequest: {
     addListener: (fn, filter, extra) => listeners.set(fn, { filter, extra }),
@@ -27,7 +43,7 @@ function limited(domains = DOMAINS) {
   // What the browser's blocking listener answers for a main-frame request in tabId.
   h.request = (tabId, url) => JSON.parse(JSON.stringify(
     [...listeners.keys()].map(fn => fn({ tabId, url, type: 'main_frame' }))[0]));
-  return h.bridgeSends(domains).then(() => h);
+  return (domains ? h.bridgeSends(domains) : h.tick(0)).then(() => h);
 }
 
 async function testTheListenerFollowsTheLists() {
@@ -190,7 +206,113 @@ async function testAHandedOverTabIsLimitedUntilTheUserTakesItBack() {
   assert.deepEqual(h.request(1, 'https://other.test/'), {}, 'the user\'s again');
 }
 
+async function testTheOptionsDeniedDomainsApplyWithoutABridge() {
+  // Read from storage when the background page starts: no bridge has sent anything.
+  const h = await limited(null, { deniedDomains: ['bank.example.com', 5] });
+  assert.equal(h.listeners.size, 1, 'the blocking listener is on before a bridge connects');
+  const agent = (await h.send({ action: 'newTab', url: 'https://example.com/' })).tabId;
+  assert.deepEqual(h.request(agent, 'https://login.bank.example.com/'), { cancel: true });
+  assert.deepEqual(h.request(agent, 'https://other.test/'), {});
+  assert.deepEqual(h.request(1, 'https://bank.example.com/'), {}, 'the user\'s tab loads freely');
+  const refused = await h.send({ action: 'newTab', url: 'https://bank.example.com/' });
+  assert.equal(refused.code, 'domain_not_allowed');
+  assert.deepEqual(refused.state.deniedDomains, ['bank.example.com']);
+  assert.match(refused.hint, /Kitsune's options, or KITSUNE_ALLOWED_DOMAINS, KITSUNE_DENIED_DOMAINS/);
+  const options = { id: h.browser.runtime.id, url: h.browser.runtime.getURL('options/options.html') };
+  assert.equal(await h.popup({ action: 'bridgeNavigationDomains' }, options), null, 'no bridge has sent its lists');
+
+  // The bridge gets the list when it connects, and its own lists apply besides it.
+  h.browser.runtime.getManifest = () => ({ version: '0.0.0' });
+  h.toBridge.length = 0;  // the harness's socket counts as open from the start
+  await vm.runInContext('ws.onopen()', h.context);
+  assert.deepEqual(h.toBridge.filter(m => m.type === 'deniedDomains'), [{ type: 'deniedDomains', domains: ['bank.example.com'] }]);
+  await h.bridgeSends({ ...DOMAINS, deniedDomains: ['mail.example.com'] });
+  assert.deepEqual(h.request(agent, 'https://bank.example.com/'), { cancel: true }, 'inside the allowed list, denied by the options');
+  assert.deepEqual(h.request(agent, 'https://mail.example.com/'), { cancel: true });
+  assert.deepEqual(h.request(agent, 'https://other.test/'), { cancel: true }, 'the bridge\'s allowed list stays');
+  const blocked = await h.send({ action: 'newTab', url: 'https://bank.example.com/' });
+  assert.deepEqual(blocked.state, { url: 'https://bank.example.com/', allowedDomains: ['example.com'],
+    deniedDomains: ['mail.example.com', 'bank.example.com'] });
+  // The options page shows the bridge's lists, apart from its own; no other page or tab reads them.
+  assert.deepEqual(await h.popup({ action: 'bridgeNavigationDomains' }, options),
+    { allowedDomains: ['example.com'], deniedDomains: ['mail.example.com'] });
+  assert.equal(await h.popup({ action: 'bridgeNavigationDomains' }), undefined);
+  assert.equal(await h.popup({ action: 'bridgeNavigationDomains' }, { ...options, id: 'other-extension' }), undefined);
+
+  // The user's change applies at once and reaches the bridge; a removed entry is lifted.
+  await h.userSaves(['shop.example.com']);
+  assert.deepEqual(h.toBridge.at(-1), { type: 'deniedDomains', domains: ['shop.example.com'] });
+  assert.deepEqual(h.request(agent, 'https://bank.example.com/'), {}, 'lifted without a bridge message');
+  assert.deepEqual(h.request(agent, 'https://shop.example.com/'), { cancel: true });
+  assert.deepEqual(h.request(agent, 'https://mail.example.com/'), { cancel: true }, 'the bridge\'s entry stays');
+  // The bridge's lists changing keeps the options' entry; with no list left, no listener.
+  await h.bridgeSends({ type: 'navigationDomains', allowedDomains: [], deniedDomains: [] });
+  assert.deepEqual(h.request(agent, 'https://shop.example.com/'), { cancel: true });
+  assert.deepEqual(h.request(agent, 'https://mail.example.com/'), {});
+  await h.userSaves([]);
+  assert.deepEqual(h.toBridge.at(-1), { type: 'deniedDomains', domains: [] });
+  assert.equal(h.listeners.size, 0);
+}
+
+// The options page (extension/options/options.js) with the stored list and the lists the background page answers.
+function optionsPage(stored, bridge) {
+  const elements = {};
+  const element = id => (elements[id] ??= { id, textContent: '', value: '', children: [], listeners: {},
+    addEventListener(type, fn) { this.listeners[type] = fn; }, replaceChildren() {}, append() {} });
+  const event = () => ({ addListener() {} });
+  const browser = {
+    // Arrays the page made belong to its realm: copy them for deepEqual.
+    storage: { local: { get: async () => ({ ...stored }),
+      set: async value => { Object.assign(stored, JSON.parse(JSON.stringify(value))); } } },
+    permissions: { contains: async () => false, onAdded: event(), onRemoved: event() },
+    runtime: { sendMessage: async message => (message.action === 'bridgeNavigationDomains' ? bridge : undefined) },
+  };
+  const context = vm.createContext({ browser, document: { getElementById: element,
+    createElement: () => ({ append() {}, addEventListener() {} }) } });
+  vm.runInContext(fs.readFileSync('extension/background/tool-approvals.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync('extension/options/options.js', 'utf8'), context);
+  return elements;
+}
+
+async function testTheOptionsPageSavesOnlyValidDomains() {
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const stored = { deniedDomains: ['bank.example'] };
+  const page = optionsPage(stored, { allowedDomains: ['shop.example'], deniedDomains: [] });
+  await flush();
+  const box = page['denied-domains'], status = page['denied-domains-saved'];
+  assert.equal(box.value, 'bank.example');
+  assert.match(page['bridge-domains'].textContent,
+    /KITSUNE_ALLOWED_DOMAINS, KITSUNE_DENIED_DOMAINS.*not changed here\. Allowed: shop\.example\. Denied: none\.$/);
+  // The bridge's rules for the environment lists: case, a leading *., dots and repeats go; commas separate too.
+  box.value = ' Bank.Example \n*.mail.example.,10.0.0.1\n\nbank.example';
+  await page['denied-domains-save'].listeners.click();
+  assert.deepEqual(stored.deniedDomains, ['bank.example', 'mail.example', '10.0.0.1']);
+  assert.equal(box.value, 'bank.example\nmail.example\n10.0.0.1');
+  assert.equal(status.textContent, 'Saved.');
+  // Invalid entries are named and nothing is saved.
+  box.value = 'ok.example\nhttps://x.test/\nfoo bar';
+  await page['denied-domains-save'].listeners.click();
+  assert.deepEqual(stored.deniedDomains, ['bank.example', 'mail.example', '10.0.0.1']);
+  assert.equal(status.textContent, 'Not saved: https://x.test/, foo bar are not domains (write example.com; subdomains match too).');
+  assert.equal(box.value, 'ok.example\nhttps://x.test/\nfoo bar', 'the text stays for the user to correct');
+  box.value = 'bücher.example';
+  await page['denied-domains-save'].listeners.click();
+  assert.match(status.textContent, /^Not saved: bücher\.example is not a domain /);
+  box.value = '';
+  await page['denied-domains-save'].listeners.click();
+  assert.deepEqual(stored.deniedDomains, []);
+
+  const unconnected = optionsPage({}, null);
+  const unlimited = optionsPage({}, { allowedDomains: [], deniedDomains: [] });
+  await flush();
+  assert.equal(unconnected['denied-domains'].value, '');
+  assert.match(unconnected['bridge-domains'].textContent, /once a Kitsune bridge has connected/);
+  assert.match(unlimited['bridge-domains'].textContent, /^No other limit is set in the MCP client's environment/);
+}
+
 (async () => {
+  await testTheOptionsDeniedDomainsApplyWithoutABridge();
+  await testTheOptionsPageSavesOnlyValidDomains();
   await testTheListenerFollowsTheLists();
   await testAHandedOverTabIsLimitedUntilTheUserTakesItBack();
   await testExplicitUrlsAreRefusedBeforeTheirTabExists();

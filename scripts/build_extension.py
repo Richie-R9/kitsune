@@ -112,6 +112,7 @@ def chrome_manifest(manifest: dict) -> dict:
                                if p not in CHROME_HOST_PERMISSIONS + CHROME_DROPPED_PERMISSIONS] + ["scripting"]
     manifest["host_permissions"] = [p for p in permissions if p in CHROME_HOST_PERMISSIONS]
     manifest["action"] = manifest.pop("browser_action")
+    manifest["content_security_policy"] = {"extension_pages": manifest["content_security_policy"]}
     manifest["background"] = {"service_worker": CHROME_SERVICE_WORKER}
     entries = manifest["content_scripts"]
     # content.js also runs in the page's main world, to install what Firefox injects there.

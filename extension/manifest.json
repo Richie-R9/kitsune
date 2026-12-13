@@ -3,6 +3,7 @@
   "name": "Kitsune",
   "version": "0.9.1",
   "description": "Lets AI agents use this browser through the Kitsune MCP server.",
+  "content_security_policy": "script-src 'self'; object-src 'self'; frame-ancestors 'none';",
   "icons": {
     "48": "icons/icon-48.png",
     "96": "icons/icon-96.png"

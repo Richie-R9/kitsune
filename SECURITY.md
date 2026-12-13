@@ -20,10 +20,13 @@ one of the protections:
 - a web page calling the bridge's local HTTP API (the bearer token, and the `Host` check
   against DNS rebinding);
 - a web page posing as the extension on the bridge's WebSocket (the extension-origin check);
-- an agent tab loading a page that `KITSUNE_ALLOWED_DOMAINS` or `KITSUNE_DENIED_DOMAINS` should
-  have stopped, in the cases the guide's
+- an agent tab loading a page that `KITSUNE_ALLOWED_DOMAINS`, `KITSUNE_DENIED_DOMAINS` or the
+  denied list in Kitsune's options should have stopped, in the cases the guide's
   [Navigation domains](https://junyeong-nero.github.io/kitsune/docs/security/#navigation-domains)
   section says are refused or cancelled;
+- an agent changing, through Kitsune's browser tools (agent JavaScript included; not the local
+  Python of `browser_run_python`, see below), what only you set in the extension: the tools that
+  need approval, the denied list, Pause, or your decision on a site helper;
 - a password or ID given to `kitsune login`, or a value the audit log redacts, showing up in a
   tool result, the audit log or the bridge log.
 
@@ -37,7 +40,9 @@ These are documented behaviour, not vulnerabilities:
   set `KITSUNE_SCRIPTING=0`.
 - **Site helpers**, which are off unless you set `KITSUNE_HELPERS=1`. Scripts then load the
   Python in `~/.kitsune/helpers/` with the same trust as scripts, and a page can talk an agent
-  into saving code there. Nothing checks a helper's content.
+  into saving code there. A file loads only after you approved its exact content in the toolbar
+  popup, but that is a check, not a sandbox: a script is local Python and can `exec` a file
+  itself, and nothing reads a helper's code for you.
 - **What navigation domains leave out.** They limit the top-level pages of agent tabs, not the
   requests an allowed page makes, your own tabs, or the other gaps that section lists.
 - **Local programs running as you** can read the bridge token and use the API.
