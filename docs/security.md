@@ -20,10 +20,13 @@ It does not protect against:
 - **Site helpers**, once you turn them on (`KITSUNE_HELPERS=1`; off by default). Scripts then load
   the Python in `~/.kitsune/helpers/` ([Site helpers](python-api.md#site-helpers)) with the same
   trust as scripts, and a script that calls a helper does not show the helper's code. This makes
-  prompt injection persistent: a page can talk an agent into saving code there, and every later
-  session on that site is pointed to that code and may run it. Nothing checks a helper's content.
-  Read the files before you rely on them; a result's `helpers` line shows when a file last changed. Delete
-  a file you don't trust, or leave helpers off.
+  prompt injection persistent: a page can talk an agent into saving code there, and a later
+  session on that site would be pointed to that code and may run it. So a file is loaded or named
+  only after you approved its exact content in the toolbar popup, and a changed file waits again.
+  Kitsune does not read the code for you: read a file before you approve it. The approval is a
+  check, not a sandbox: a script is local Python and can `exec` a file itself, and a local program
+  can reach the browser profile that holds the approvals. Decline or delete a file you don't
+  trust, or leave helpers off.
 - **Sensitive page data.** Read tools redact passwords, one-time codes, card numbers, secret-named,
   masked and autofilled fields ([Sensitive-field redaction](api-reference.md#sensitive-field-redaction)),
   but detection is heuristic and `browser_evaluate` can read anything the page can.

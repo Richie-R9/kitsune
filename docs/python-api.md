@@ -165,6 +165,26 @@ later script runs without showing it in the call you see or approve, so turn the
 read the files. While they are off, a script that uses `helpers` fails with that setting's name,
 and no result names a helper.
 
+Each helper file also needs your approval (#764). Approval is for the file's exact content: a new
+file, or one that changed by one byte, is pending. A pending helper is not loaded and no result
+names it. Kitsune's toolbar popup lists it once a script asks for it or works in a tab on its
+site, with the domain, the file's path, its size and when it changed, and **Approve** and
+**Decline**. The popup does not show the code: read the file where it is.
+
+- Until you approve, `helpers.<name>` fails with `helper_not_approved`, and the error names the
+  popup.
+- A declined file stays unloaded and is not listed again until it changes.
+- A helper saved before approvals existed needs approval once.
+- The extension keeps the decisions in its own storage, not in `~/.kitsune`, where a script could
+  write them. Without a connected extension nothing is approved.
+- A script's loads (`loadHelper`) and your decisions (`helperApproval`) are in the
+  [audit log](api-reference.md#audit-log), with the file's path and SHA-256.
+
+This is a check, not a sandbox. A script is local Python and can read and `exec` a file itself.
+The approval covers a later, well-behaved agent that follows Kitsune's hint into code nobody
+reviewed. An approval kept in the browser profile is out of a script's ordinary reach, not out of
+a local program's.
+
 Save one module per domain in `~/.kitsune/helpers/` (`$KITSUNE_HOME/helpers`), with optional notes
 beside it. Kitsune does not create the directory.
 
@@ -194,19 +214,22 @@ result = helpers.example_com.search(tab, "green tea")
 ```
 
 - `helpers.<name>` loads `<domain>.py`, with dots and hyphens as underscores. Each script loads
-  it from disk on first use, so an edit takes effect in the next script. `help(helpers.example_com)`
-  shows its functions; `print(helpers)` lists the directory's helpers.
+  it from disk on first use, so an edit takes effect in the next script, once you approved it.
+  `help(helpers.example_com)` shows its functions; `print(helpers)` lists the directory's helpers.
 - A helper that fails to import fails only a script that uses it, with an `ImportError` that names
   the file. A missing helper raises `AttributeError`.
+- A helper you have not approved as it is raises `HelperNotApproved`, an `AttributeError` and a
+  `KitsuneError`: `error.state["decision"]` is `pending`, `declined` or `unchecked` (no answer
+  from the extension). Uncaught, it is the script's result, with `code`, `hint` and `state`.
 - A tab matches the helper of its hostname, without a leading `www.`, else of the nearest parent
   domain: `docs.example.com` uses `example.com.py`. Only `http` and `https` tabs match.
 - The first script result in an MCP session that involves a tab with a helper has a `helpers`
   line: the script's tab and the tabs its operations used or opened. It names the domain, the
   helper's public functions and classes, its notes and when the file changed:
   `"helpers": "example.com (search; notes example.com.md; modified 2026-12-01) -> help(helpers.example_com)"`.
-  Each domain is named once per session. Without a helper for the tabs, nothing is added.
+  Each domain is named once per session. Without an approved helper for the tabs, nothing is added.
 - Helpers break when a site changes; treat them as a starting point and check the result.
-- Helpers run as local Python with the same trust as scripts ([Security](security.md)).
+- Approved helpers run as local Python with the same trust as scripts ([Security](security.md)).
 
 ## Tabs
 

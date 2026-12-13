@@ -37,7 +37,9 @@ These are documented behaviour, not vulnerabilities:
   set `KITSUNE_SCRIPTING=0`.
 - **Site helpers**, which are off unless you set `KITSUNE_HELPERS=1`. Scripts then load the
   Python in `~/.kitsune/helpers/` with the same trust as scripts, and a page can talk an agent
-  into saving code there. Nothing checks a helper's content.
+  into saving code there. A file loads only after you approved its exact content in the toolbar
+  popup, but that is a check, not a sandbox: a script is local Python and can `exec` a file
+  itself, and nothing reads a helper's code for you.
 - **What navigation domains leave out.** They limit the top-level pages of agent tabs, not the
   requests an allowed page makes, your own tabs, or the other gaps that section lists.
 - **Local programs running as you** can read the bridge token and use the API.

@@ -16,7 +16,7 @@ function popup() {
   const messages = [];
   const responses = {};
   const state = { connected: true, calls: 0, lastActivity: null, requests: [], tabs: [], count: 0, toolApprovals: [],
-    signIns: [] };
+    signIns: [], helperApprovals: [] };
   let poll;
   const get = id => {
     if (!elements.has(id)) elements.set(id, new Element());
@@ -35,13 +35,15 @@ function popup() {
         if (message.action === 'toolApprovalDecision') { state.toolApprovals = []; return { ok: true }; }
         if (message.action === 'signIns') return state.signIns;
         if (message.action === 'signInDecline') { state.signIns = []; return { ok: true }; }
+        if (message.action === 'helperApprovals') return state.helperApprovals;
+        if (message.action === 'helperDecision') { state.helperApprovals = []; return { ok: true }; }
         if (message.action === 'handoffDecision') state.requests = [];
         if (message.action === 'takeBackHandoff') state.tabs = [];
         if (message.action === 'closeAgentTabs') { const closed = state.count; state.count = 0; return { closed }; }
         return { count: state.count };
       } },
     },
-    Date: { now: () => 100000 },
+    Date: class extends Date { static now() { return 100000; } },
     setInterval: fn => { poll = fn; },
   });
   vm.runInContext(fs.readFileSync('extension/popup/popup.js', 'utf8'), context);
@@ -160,6 +162,31 @@ async function testSignInCards() {
   assert.equal(h.get('sign-ins').children[0].children[1].textContent, '');
 }
 
+async function testHelperApprovalCards() {
+  // #764: a new or changed site helper waits here with its file's place, date and size, never its code.
+  for (const [label, decision] of [['Approve', 'approve'], ['Decline', 'decline']]) {
+    const h = popup();
+    const record = { domain: '<img onerror=alert(1)>', path: '/home/ada/.kitsune/helpers/<b>shop</b>.example.py',
+      sha256: 'ab'.repeat(32), size: 1234, modified: 1780000000000 };
+    h.state.helperApprovals = [record];
+    await h.poll();
+    const card = h.get('helper-approvals').children[0];
+    assert.deepEqual(card.children.slice(0, 5).map(el => [el.tag, el.textContent]), [
+      ['p', 'Site helper'], ['h3', record.domain], ['p', record.path],
+      ['p', `Changed ${new Date(record.modified).toLocaleString()} · ${(1234).toLocaleString()} bytes`],
+      ['p', 'Scripts on this site can run this Python file. Read it before you approve.']]);
+    assert.ok(card.children.every(el => !('innerHTML' in el) && !('href' in el)));
+    await h.poll();
+    assert.equal(h.get('helper-approvals').children[0], card, 'unchanged polling preserves keyboard focus');
+    assert.deepEqual(card.children.at(-1).children.map(button => button.textContent), ['Decline', 'Approve']);
+    await card.children.at(-1).children.find(button => button.textContent === label).listeners.click();
+    // The decision names the content the card showed, so a file that changed meanwhile stays pending.
+    assert.deepEqual(h.messages.find(msg => msg.action === 'helperDecision'),
+      { action: 'helperDecision', path: record.path, sha256: record.sha256, decision });
+    assert.equal(h.get('helper-approvals').children.length, 0);
+  }
+}
+
 async function testBrowserTheme() {
   let theme = { colors: { popup: '#12221a', popup_text: '#e0eee5' }, properties: { color_scheme: 'dark' } };
   let updated;
@@ -215,6 +242,7 @@ function testFixedWidth() {
   await testHandoffActionsAndSafeLabels();
   await testToolApprovalCards();
   await testSignInCards();
+  await testHelperApprovalCards();
   await testBrowserTheme();
   console.log('popup: ok');
 })().catch(error => { console.error(error); process.exit(1); });

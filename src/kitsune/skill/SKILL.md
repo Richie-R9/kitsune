@@ -94,7 +94,7 @@ page.close()                                  # closes a tab a client opened
 
 A result's `helpers` line names Python saved for that site: run `help(helpers.<name>)` before using
 it and check what it returns. Save one (`~/.kitsune/helpers/<domain>.py`) only when the user asks;
-it loads only once they turned helpers on (`KITSUNE_HELPERS=1`, which `print(helpers)` reports).
+it loads once helpers are on (`KITSUNE_HELPERS=1`) and the user approved the file in Kitsune's popup.
 An action that started a download lists it in `downloads` (id, file name, state).
 
 ## The user's tabs

@@ -2438,6 +2438,11 @@ A [terminal sign-in](#terminal-sign-in) is recorded as `fillCredentials` with it
 and `fields` (the kinds of field filled, and `trusted` for those the OS keyboard typed). What was
 typed is never passed to the audit log.
 
+A script's load of a [site helper](python-api.md#site-helpers) is recorded as `loadHelper`, and your
+Approve or Decline in the toolbar popup as `helperApproval`, each with the file's `domain`, `path`
+and `sha256`. A refused load has `ok: false` and `error` `pending` or `declined`, or the
+connection code when the extension did not answer.
+
 The action, `selector`/`ref`/`element`, `tabId`, other options (`op`, `name`,
 `url`, `domain`, `kind`, other `key`s, `modifiers`, `clear`, …), duration
 and outcome are kept. `intercept` takes only URL patterns and an effect, never a

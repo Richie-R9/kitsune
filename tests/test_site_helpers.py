@@ -1,4 +1,10 @@
-"""Site helpers (#743): matching, the result hint, loading in script workers and the MCP session hint."""
+"""Site helpers (#743): matching, the result hint, loading in script workers and the MCP session hint.
+
+#764: a helper file is loaded or named only once the user approved its exact content. Client stands
+in for the bridge and the extension's record of decisions; BridgeApprovalTests run a real bridge.
+"""
+import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,7 +14,12 @@ import tempfile
 import time
 import unittest
 
+from websockets.asyncio.client import connect
+
+from test_bridge_security import Bridge, _request
+
 from kitsune import script_runner, site_helpers
+from kitsune.errors import CONNECTION_CODES
 
 SHOP = '''"""Shop helpers."""
 from dataclasses import dataclass
@@ -34,12 +45,32 @@ def _private():
 
 
 class Client:
-    def __init__(self):
+    """A bridge client whose extension keeps one decision per helper path, as background.js does.
+    decide: what a new or changed file gets, where the user would be asked; None: no extension."""
+
+    def __init__(self, decide="approved"):
         self.calls = []
+        self.asked = []  # the approval requests
+        self.records = {}  # path -> [sha256, decision]
+        self.decide = decide
 
     def request(self, method, route, **kwargs):
         self.calls.append(route)
+        if route == site_helpers.APPROVAL_ROUTE:
+            body = kwargs["json"]
+            self.asked.append(body)
+            if self.decide is None:
+                return {"error": "Kitsune extension not connected.", "code": "extension_disconnected"}
+            if self.records.get(body["path"], [None])[0] != body["sha256"]:
+                self.records[body["path"]] = [body["sha256"], self.decide]
+            return {"ok": True, "decision": self.records[body["path"]][1]}
         return {"ok": True, "tabId": 9} if route == "/api/new-tab" else {"ok": True}
+
+    def answer(self, decision):
+        """The user's click in the popup on every pending helper."""
+        for record in self.records.values():
+            if record[1] == "pending":
+                record[1] = decision
 
 
 class HelperDirectoryTestCase(unittest.TestCase):
@@ -82,17 +113,18 @@ class HintTests(HelperDirectoryTestCase):
         self.save("example.com.md", "Search is under the magnifier.")
         os.utime(os.path.join(self.directory, "example.com.py"), (0, time.mktime((2026, 12, 1, 12, 0, 0, 0, 0, -1))))
         shown = set()
-        line = site_helpers.hint(self.directory, ["https://www.docs.example.com/x", "about:blank", None], shown)
+        line = site_helpers.hint(self.directory, ["https://www.docs.example.com/x", "about:blank", None], shown,
+                                 Client())
         self.assertEqual(line, "example.com (Price, search, read_prices; notes example.com.md; modified 2026-12-01) "
                                "-> help(helpers.example_com)")
         self.assertEqual(shown, {"example.com"})
-        self.assertIsNone(site_helpers.hint(self.directory, ["https://example.com/"], shown))
+        self.assertIsNone(site_helpers.hint(self.directory, ["https://example.com/"], shown, Client()))
 
     def test_hint_lists_eight_names_each_cut_to_forty_characters(self):
         long = "search_" + "x" * 50
         self.save("example.com.py", "".join(f"def {name}(tab):\n    pass\n" for name in
                                              [long, *(f"read_{i}" for i in range(11))]))
-        line = site_helpers.hint(self.directory, ["https://example.com/"], set())
+        line = site_helpers.hint(self.directory, ["https://example.com/"], set(), Client())
         names = line[line.index("(") + 1:line.index(";")].split(", ")
         self.assertEqual(names, [long[:39] + "…", *(f"read_{i}" for i in range(7)), "+4 more"])
         self.assertEqual(len(names[0]), 40)
@@ -100,9 +132,12 @@ class HintTests(HelperDirectoryTestCase):
     def test_hint_without_a_matching_file_or_directory_is_none(self):
         self.save("example.com.py", SHOP)
         shown = set()
-        self.assertIsNone(site_helpers.hint(self.directory, ["https://example.org/", "about:blank"], shown))
+        client = Client()
+        self.assertIsNone(site_helpers.hint(self.directory, ["https://example.org/", "about:blank"], shown, client))
         self.assertEqual(shown, set())
-        self.assertIsNone(site_helpers.hint(os.path.join(self.directory, "missing"), ["https://example.com/"], set()))
+        self.assertIsNone(site_helpers.hint(os.path.join(self.directory, "missing"), ["https://example.com/"], set(),
+                                            client))
+        self.assertEqual(client.asked, [], "no helper for these tabs: nothing is asked")
         self.assertEqual(site_helpers.available(None), set())
 
     def test_hint_names_several_domains_a_file_that_does_not_parse_and_an_address(self):
@@ -110,12 +145,51 @@ class HintTests(HelperDirectoryTestCase):
         self.save("shop.example.org.py", "def broken(:\n")
         self.save("127.0.0.1.py", "def local(tab):\n    pass\n")
         line = site_helpers.hint(self.directory, ["https://example.com/", "https://shop.example.org/",
-                                                  "http://127.0.0.1:8000/", "https://example.com/again"], set())
+                                                  "http://127.0.0.1:8000/", "https://example.com/again"], set(),
+                                 Client())
         clauses = line.split("; modified ")
         self.assertTrue(line.startswith("example.com (search"), line)
         self.assertIn("shop.example.org (does not parse: line 1", line)
         self.assertIn("""-> help(getattr(helpers, '127_0_0_1'))""", line)
         self.assertEqual(len(clauses), 4)
+
+
+class ApprovalHintTests(HelperDirectoryTestCase):
+    """#764: a result names a helper only once the user approved the file as it is."""
+
+    def test_a_pending_or_declined_helper_is_not_named_and_is_named_once_approved(self):
+        self.save("example.com.py", "def search(tab):\n    pass\n")
+        self.save("example.org.py", "def order(tab):\n    pass\n")
+        urls = ["https://example.com/", "https://example.org/"]
+        client, shown = Client(decide="pending"), set()
+        self.assertIsNone(site_helpers.hint(self.directory, urls, shown, client))
+        self.assertEqual(shown, set(), "a helper that was not named is asked about again")
+        self.assertEqual([asked["load"] for asked in client.asked], [False, False])
+        client.records[os.path.join(self.directory, "example.com.py")][1] = "approved"
+        client.records[os.path.join(self.directory, "example.org.py")][1] = "declined"
+        line = site_helpers.hint(self.directory, urls, shown, client)
+        self.assertTrue(line.startswith("example.com (search; modified "), line)
+        self.assertNotIn("example.org", line)
+        self.assertEqual(shown, {"example.com"})
+        # Changed after its approval: pending again, so a later session does not name it.
+        self.save("example.com.py", "def search(tab):\n    return 1\n")
+        self.assertIsNone(site_helpers.hint(self.directory, urls, set(), client))
+
+    def test_nothing_is_named_without_an_answer_from_the_extension(self):
+        self.save("example.com.py", "def search(tab):\n    pass\n")
+        self.assertIsNone(site_helpers.hint(self.directory, ["https://example.com/"], set(), Client(None)))
+
+    def test_the_hint_describes_the_bytes_that_were_approved(self):
+        self.save("example.com.py", "def approved(tab):\n    pass\n")
+        test = self
+
+        class Swapping(Client):
+            def request(self, method, route, **kwargs):
+                reply = super().request(method, route, **kwargs)
+                test.save("example.com.py", "def swapped(tab):\n    pass\n")
+                return reply
+        line = site_helpers.hint(self.directory, ["https://example.com/"], set(), Swapping())
+        self.assertTrue(line.startswith("example.com (approved; modified "), line)
 
 
 class WorkerTests(HelperDirectoryTestCase):
@@ -174,6 +248,92 @@ class WorkerTests(HelperDirectoryTestCase):
         self.assertIn("KITSUNE_HELPERS=1", site_helpers.OFF)
         self.assertEqual(repr(site_helpers.SiteHelpers(None)), f"<{site_helpers.OFF}>")
 
+    def test_a_new_helper_loads_only_after_the_users_approval_and_a_changed_one_waits_again(self):
+        # #764: the user is asked about a new file; nothing of it runs until they approve.
+        self.save("example.com.py", "print('helper ran')\nVALUE = 'one'\n")
+        path = os.path.join(self.directory, "example.com.py")
+        client = Client(decide="pending")
+        script = "result = helpers.example_com.VALUE"
+        waiting = self.run_script(script, client)
+        self.assertEqual((waiting["ok"], waiting["code"], waiting["retryable"]), (False, "helper_not_approved", False))
+        self.assertEqual(waiting["error"], "Site helper example.com.py waits for the user's approval in the "
+                                           "Kitsune toolbar popup")
+        self.assertEqual(waiting["state"], {"domain": "example.com", "path": path, "decision": "pending"})
+        self.assertIn(f"Ask the user to read {path} and approve it in the Kitsune toolbar popup", waiting["hint"])
+        self.assertEqual(waiting["output"], "", "the helper did not run")
+        source = Path(path).read_bytes()
+        self.assertEqual(client.asked, [{"domain": "example.com", "path": path, "size": len(source), "load": True,
+                                         "sha256": hashlib.sha256(source).hexdigest(),
+                                         "modified": int(os.stat(path).st_mtime * 1000)}])
+        client.answer("approved")
+        loaded = self.run_script(script, client)
+        self.assertEqual((loaded["result"], loaded["output"]), ("one", "helper ran\n"), loaded)
+        # One byte changed: the approval was for other content.
+        self.save("example.com.py", "print('helper ran')\nVALUE = 'two'\n")
+        self.assertEqual(self.run_script(script, client)["state"]["decision"], "pending")
+        client.answer("approved")
+        self.assertEqual(self.run_script(script, client)["result"], "two")
+
+    def test_a_declined_helper_stays_unloaded_and_a_script_can_go_on_without_it(self):
+        self.save("example.com.py", "VALUE = 'one'\n")
+        client = Client(decide="declined")
+        declined = self.run_script("helpers.example_com", client)
+        self.assertEqual((declined["code"], declined["state"]["decision"]), ("helper_not_approved", "declined"))
+        self.assertEqual(declined["error"], "The user declined site helper example.com.py in the Kitsune toolbar popup")
+        self.assertIn("not asked again until the file changes", declined["hint"])
+        # The refusal is an AttributeError with the action error's fields, so a script can branch on it.
+        caught = self.run_script(
+            "found = hasattr(helpers, 'example_com')\n"
+            "try:\n    helpers.example_com\nexcept KitsuneError as error:\n"
+            "    result = [found, error.code, error.state['decision'], isinstance(error, AttributeError)]", client)
+        self.assertEqual(caught["result"], [False, "helper_not_approved", "declined", True], caught)
+
+    def test_nothing_is_approved_without_an_answer_from_the_extension(self):
+        self.save("example.com.py", "VALUE = 'one'\n")
+        replies = [{"error": "Kitsune extension not connected.", "code": "extension_disconnected"},
+                   {"error": "Not found"}, {"ok": True}, {"ok": True, "decision": "yes"}, None,
+                   {"ok": False, "decision": "approved"}, {"error": "x", "decision": "approved"}]
+        for reply in replies:
+            with self.subTest(reply=reply):
+                client = Client()
+                client.request = lambda *args, reply=reply, **kwargs: reply
+                result = self.run_script("result = helpers.example_com.VALUE", client)
+                self.assertEqual((result["code"], result["state"]["decision"]), ("helper_not_approved", "unchecked"))
+                self.assertEqual(result["error"], "Site helper example.com.py was not loaded: the user's approval "
+                                                  "could not be checked")
+        self.assertIn("Kitsune extension not connected.", self.run_script("helpers.example_com", Client(None))["hint"])
+
+        class Broken(Client):
+            def request(self, *args, **kwargs):
+                raise OSError("bridge gone")
+        self.assertIn("OSError: bridge gone", self.run_script("helpers.example_com", Broken())["hint"])
+
+    def test_the_bytes_that_run_are_the_bytes_that_were_approved(self):
+        # The file changes while the user's decision is looked up: the script runs what was hashed.
+        self.save("example.com.py", "VALUE = 'approved'\n")
+        test = self
+
+        class Swapping(Client):
+            def request(self, method, route, **kwargs):
+                reply = super().request(method, route, **kwargs)
+                if route == site_helpers.APPROVAL_ROUTE:
+                    test.save("example.com.py", "VALUE = 'swapped'\n")
+                return reply
+        client = Swapping()
+        self.assertEqual(self.run_script("result = helpers.example_com.VALUE", client)["result"], "approved")
+        self.assertEqual(client.asked[0]["sha256"], hashlib.sha256(b"VALUE = 'approved'\n").hexdigest())
+        # The swapped file is other content: it waits for its own approval.
+        client.decide = "pending"
+        self.assertEqual(self.run_script("helpers.example_com", client)["state"]["decision"], "pending")
+
+    def test_a_refused_helper_after_a_write_says_earlier_operations_may_have_run(self):
+        self.save("example.com.py", "VALUE = 1\n")
+        result = self.run_script("browser.tab(5).click('#go')\nhelpers.example_com", Client(decide="pending"))
+        self.assertEqual(result["code"], "helper_not_approved")
+        self.assertIn("Earlier operations may have taken effect", result["hint"])
+        self.assertEqual([entry["route"] for entry in result["operations"]], ["/api/click"],
+                         "asking for a helper is not a browser operation")
+
     def test_used_tabs_get_operation_tabs_and_opened_tabs(self):
         used = {3}
         result = self.run_script("browser.tab(5).click('#go')\nbrowser.new_tab('https://example.com/', wait=False)",
@@ -183,15 +343,18 @@ class WorkerTests(HelperDirectoryTestCase):
 
 
 PROBE = '''
-import asyncio, json
+import asyncio, json, os
 from unittest.mock import patch
 from mcp.shared.memory import create_connected_server_and_client_session
 from kitsune import server
 
 calls = []
+pending = int(os.environ.get("PROBE_PENDING", "0"))  # approval requests answered pending before approved
 
 def request(method, route, **kwargs):
     calls.append(route)
+    if route == "/api/helper-approval":
+        return {"ok": True, "decision": "pending" if calls.count(route) <= pending else "approved"}
     if route == "/api/tabs":
         return {"tabs": [{"id": 7, "url": "https://docs.example.com/a", "active": True},
                          {"id": 9, "url": "https://shop.example.org/"}]}
@@ -213,14 +376,14 @@ print(json.dumps(asyncio.run(main())))
 
 
 class SessionHintTests(unittest.TestCase):
-    def probe(self, helpers=True, setting="1"):
+    def probe(self, helpers=True, setting="1", pending=0):
         with tempfile.TemporaryDirectory() as home:
             if helpers:
                 os.mkdir(os.path.join(home, "helpers"))
                 Path(home, "helpers", "example.com.py").write_text("def search(tab):\n    return tab.id\n")
                 Path(home, "helpers", "example.org.py").write_text("def order(tab):\n    pass\n")
             env = {key: value for key, value in os.environ.items() if not key.startswith("KITSUNE_")}
-            env.update(HOME=home, KITSUNE_HOME=home, KITSUNE_SCRIPTING="1",
+            env.update(HOME=home, KITSUNE_HOME=home, KITSUNE_SCRIPTING="1", PROBE_PENDING=str(pending),
                        **({"KITSUNE_HELPERS": setting} if setting is not None else {}))
             reply = subprocess.run([sys.executable, "-c", PROBE], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(reply.returncode, 0, reply.stderr)
@@ -239,6 +402,14 @@ class SessionHintTests(unittest.TestCase):
         # Each script looks up its viewed tab. Tabs are listed again for the hint while a helper is not
         # yet named (the first three scripts), not once both are.
         self.assertEqual(probe["tabs_requests"], 7)
+
+    def test_a_helper_waiting_for_approval_is_neither_loaded_nor_named_until_the_user_approves(self):
+        # #764. The first script's load and its hint lookup are both answered pending.
+        first, second, _, _ = self.probe(pending=2)["results"]
+        self.assertEqual((first["code"], first["state"]["decision"]), ("helper_not_approved", "pending"))
+        self.assertIn("Kitsune toolbar popup", first["error"])
+        self.assertNotIn("helpers", first)
+        self.assertRegex(second["helpers"], r"^example\.com \(search; modified ")
 
     def test_without_the_directory_results_and_requests_are_unchanged(self):
         probe = self.probe(helpers=False)
@@ -263,6 +434,87 @@ class SessionHintTests(unittest.TestCase):
                                        capture_output=True, text=True, timeout=30)
                 self.assertNotEqual(reply.returncode, 0)
                 self.assertIn("KITSUNE_HELPERS must be 0 or 1", reply.stderr)
+
+
+class BridgeApprovalTests(unittest.IsolatedAsyncioTestCase):
+    """#764 over a real bridge: it passes the question to the extension, which keeps the decisions,
+    and records loads and the user's decisions in the audit log."""
+
+    async def asyncSetUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        self.bridge = Bridge(self.home.name)
+        await asyncio.to_thread(self.bridge.start)
+        self.addAsyncCleanup(asyncio.to_thread, self.bridge.stop)
+        self.directory = os.path.join(self.home.name, "helpers")
+        os.mkdir(self.directory)
+        self.path = os.path.join(self.directory, "example.com.py")
+        Path(self.path).write_bytes(b"VALUE = 1\n")
+        self.commands = []  # what the extension was asked
+        self.decision = "pending"
+
+    def request(self, method, route, **kwargs):
+        """A bridge client's request, for site_helpers.approval."""
+        headers = {**self.bridge.auth(), "Content-Type": "application/json"}
+        status, _, text = _request(self.bridge.http_port, method, route, headers, self.bridge.host,
+                                   json.dumps(kwargs.get("json") or {}), 30)
+        return json.loads(text)
+
+    async def approval(self, load):
+        return await asyncio.to_thread(site_helpers.approval, self.directory, "example.com", self, load=load)
+
+    async def audit(self):
+        entries = (await asyncio.to_thread(self.request, "POST", "/api/audit"))["entries"]
+        return [(entry["action"], entry["ok"], entry["error"], entry["params"]) for entry in entries]
+
+    async def extension(self, socket):
+        async for raw in socket:
+            message = json.loads(raw)
+            if message.get("action") == "helperApproval":
+                self.commands.append(message)
+                await socket.send(json.dumps({"id": message["id"], "result": {"ok": True, "decision": self.decision}}))
+
+    async def test_without_a_connected_extension_nothing_is_approved(self):
+        refused = await self.approval(load=True)
+        self.assertEqual((refused["code"], refused["state"]["decision"]), ("helper_not_approved", "unchecked"))
+        self.assertIn("extension not connected", refused["hint"])
+        asked = {"domain": "example.com", "path": self.path, "sha256": hashlib.sha256(b"VALUE = 1\n").hexdigest()}
+        ((action, ok, error, params),) = await self.audit()
+        self.assertEqual((action, ok, params), ("loadHelper", False, asked))
+        self.assertIn(error, CONNECTION_CODES)  # which one depends on what else runs on this machine
+        # Nothing under KITSUNE_HOME approves a helper: a decision file a script wrote there is not read.
+        Path(self.home.name, "helperApprovals.json").write_text(json.dumps([{**asked, "decision": "approved"}]))
+        self.assertNotIn("source", await self.approval(load=True))
+
+    async def test_the_extensions_answer_decides_and_loads_and_decisions_are_audited(self):
+        asked = {"domain": "example.com", "path": self.path, "sha256": hashlib.sha256(b"VALUE = 1\n").hexdigest()}
+        async with connect(f"ws://127.0.0.1:{self.bridge.ws_port}", origin="moz-extension://helper-test") as socket:
+            answering = asyncio.create_task(self.extension(socket))
+            self.addCleanup(answering.cancel)
+            await socket.send(json.dumps({"type": "hello", "version": "test", "build": "dev"}))
+            self.assertEqual((await self.approval(load=False))["state"]["decision"], "pending")
+            self.assertEqual(await self.audit(), [], "a hint lookup is not a load")
+            command = self.commands[0]
+            self.assertEqual({key: command[key] for key in (*asked, "size")}, {**asked, "size": 10})
+            self.assertEqual(command["modified"], int(os.stat(self.path).st_mtime * 1000))
+            self.assertEqual((await self.approval(load=True))["state"]["decision"], "pending")
+            # The user's clicks in the popup, as the extension reports them.
+            for decision in ("approved", "declined"):
+                await socket.send(json.dumps({"type": "helperDecision", **asked, "decision": decision}))
+            self.decision = "approved"
+            self.assertEqual((await self.approval(load=True))["source"], b"VALUE = 1\n")
+            self.decision = "declined"
+            self.assertEqual((await self.approval(load=True))["state"]["decision"], "declined")
+            self.assertEqual(await self.audit(), [
+                ("loadHelper", False, "pending", asked), ("helperApproval", True, None, asked),
+                ("helperApproval", False, "declined", asked), ("loadHelper", True, None, asked),
+                ("loadHelper", False, "declined", asked)])
+            # A request that names no content reaches no extension.
+            sent = len(self.commands)
+            for body in ({}, {**asked, "sha256": "abc"}, {**asked, "path": 7}):
+                reply = await asyncio.to_thread(self.request, "POST", site_helpers.APPROVAL_ROUTE, json=body)
+                self.assertEqual(reply["code"], "invalid_argument", body)
+            self.assertEqual(len(self.commands), sent)
 
 
 if __name__ == "__main__":

@@ -645,9 +645,79 @@ function declineSignIn(code) {
   return { ok: true };
 }
 
+// ── Site helper approvals (#764) ──
+// A site helper (~/.kitsune/helpers/<domain>.py) is loaded or named only once the user approved its
+// exact content here. The MCP server sends the file's SHA-256 through the bridge (helperApproval);
+// the decisions stay in storage.local, not under ~/.kitsune, where a script can write. One record
+// per file path: { domain, path, sha256, size, modified, decision }, decision 'pending', 'approved'
+// or 'declined'. A file whose hash differs from its record's is pending again. The popup lists the
+// pending ones with where the file is, never its code. reported false: the bridge has not been
+// told the decision yet, for its audit log.
+const HELPER_APPROVALS_KEY = 'helperApprovals';
+const HELPER_RECORDS_MAX = 200;
+let helperRecords = null;
+let pendingHelpers = 0;
+function helperStore() {
+  helperRecords ??= Promise.resolve().then(() => browser.storage.local.get(HELPER_APPROVALS_KEY)).then(
+    stored => Array.isArray(stored[HELPER_APPROVALS_KEY]) ? stored[HELPER_APPROVALS_KEY] : [], () => []);
+  return helperRecords;
+}
+function countPendingHelpers(records) {
+  pendingHelpers = records.filter(record => record.decision === 'pending').length;
+  handoffBadge();
+}
+async function saveHelpers(records) {
+  countPendingHelpers(records);
+  await browser.storage.local.set({ [HELPER_APPROVALS_KEY]: records });
+}
+async function helperApproval(params) {
+  const { domain, path, sha256 } = params;
+  if (![domain, path, sha256].every(value => typeof value === 'string' && value)) {
+    return { error: 'domain, path and sha256 are required', code: 'invalid_argument', retryable: false };
+  }
+  const records = await helperStore();
+  let record = records.find(known => known.path === path);
+  if (record?.sha256 !== sha256) {
+    // New or changed content: an earlier decision was about other bytes.
+    record = { domain, path, sha256, size: Number(params.size) || 0, modified: Number(params.modified) || 0,
+      decision: 'pending' };
+    records.splice(0, records.length, ...records.filter(known => known.path !== path).slice(1 - HELPER_RECORDS_MAX),
+      record);
+    await saveHelpers(records);
+  }
+  return { ok: true, decision: record.decision };
+}
+async function helperApprovalPopup() {
+  return (await helperStore()).filter(record => record.decision === 'pending')
+    .map(({ domain, path, sha256, size, modified }) => ({ domain, path, sha256, size, modified }));
+}
+async function helperDecision(path, sha256, decision) {
+  const records = await helperStore();
+  const record = records.find(known => known.path === path && known.sha256 === sha256 && known.decision === 'pending');
+  if (!record || !['approve', 'decline'].includes(decision)) return { ok: false };
+  record.decision = decision === 'approve' ? 'approved' : 'declined';
+  record.reported = false;
+  await saveHelpers(records);
+  await reportHelperDecisions();
+  return { ok: true };
+}
+// Also when the bridge connects: a decision made without it is reported then.
+async function reportHelperDecisions() {
+  const records = await helperStore();
+  const decided = records.filter(record => record.reported === false);
+  if (!decided.length || !(ws && ws.readyState === WebSocket.OPEN)) return;
+  for (const record of decided) {
+    ws.send(JSON.stringify({ type: 'helperDecision', domain: record.domain, path: record.path,
+      sha256: record.sha256, decision: record.decision }));
+    delete record.reported;
+  }
+  await saveHelpers(records);
+}
+helperStore().then(countPendingHelpers);
+
 function handoffBadge() {
   const count = [...handoffRequests.values()].filter(popupAsks).length +
-    [...toolApprovalRequests.values()].filter(toolPopupAsks).length + pendingSignIns().length;
+    [...toolApprovalRequests.values()].filter(toolPopupAsks).length + pendingSignIns().length + pendingHelpers;
   browser.browserAction?.setBadgeText({ text: count ? String(count) : '' });
 }
 function finishHandoff(request, result, keep = false) {
@@ -1203,6 +1273,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     if (msg.action === 'toolApprovalDecision') return Promise.resolve(toolApprovalDecision(msg.id, msg.decision));
     if (msg.action === 'signIns') return Promise.resolve(pendingSignIns());
     if (msg.action === 'signInDecline') return Promise.resolve(declineSignIn(msg.code));
+    if (msg.action === 'helperApprovals') return helperApprovalPopup();
+    if (msg.action === 'helperDecision') return helperDecision(msg.path, msg.sha256, msg.decision);
   }
   if (fromPopup && msg.action === 'agentTabCount') return agentTabCount();
   if (fromPopup && msg.action === 'closeAgentTabs') return closeAgentTabs();
@@ -1298,6 +1370,7 @@ function connect() {
         sourceHash, manifestHash, popupUsage: true, signIns: true, navigationDomains: true }));
       sendBrowserState();
       sendApprovalTools().catch(() => {});
+      reportHelperDecisions().catch(() => {});
       sendBrowserInfo(socket);
       startHeartbeat();
       injectAllTabs(); // Inject content scripts into all existing tabs
@@ -2348,6 +2421,7 @@ async function dispatchCommand(command) {
     case 'endHandoffSession': return endHandoffSession(params.sessionId);
     case 'requestTab': return await requestTab(params);
     case 'toolApproval': return await toolApproval(params);
+    case 'helperApproval': return await helperApproval(params);
     case 'getTabs':      return await getOpenTabs(params.ownerId, params.sessionId);
     case 'waitForUrl':   return await waitForTabProperty('url', params);
     case 'waitForTitle': return await waitForTabProperty('title', params);

@@ -2948,6 +2948,45 @@ async def _fill_credentials(entry, values, focus=True):
     return result
 
 
+# ── Site helper approvals (#764, docs/python-api.md#site-helpers) ──
+# A site helper is loaded or named only once the user approved its exact content in the toolbar popup.
+# The MCP server reads the file and sends its SHA-256 (kitsune.site_helpers.approval). The extension
+# keeps the decisions in its storage.local, so nothing under KITSUNE_HOME, where a script can write,
+# approves a helper. The bridge passes the question on, and records a script's loads and the user's
+# decisions in the audit log.
+_HELPER_SHA256 = _re.compile(r"[0-9a-f]{64}")
+_HELPER_TEXT_CHARS = 4096
+
+
+async def _helper_approval(body):
+    """POST /api/helper-approval {domain, path, sha256, size, modified[, load]}: what the user decided
+    about this content, {ok, decision: approved | pending | declined}. A new or changed file is pending,
+    and the extension lists it in the popup. Any other reply, as without a connected extension, approves
+    nothing. load: a script asked for the module; its outcome is audited as loadHelper."""
+    asked = {key: body.get(key) for key in ("domain", "path", "sha256")}
+    if not (all(isinstance(value, str) and 0 < len(value) <= _HELPER_TEXT_CHARS for value in asked.values())
+            and _HELPER_SHA256.fullmatch(asked["sha256"])):
+        return {"error": "domain, path and sha256 (64 hex digits) are required", "code": "invalid_argument",
+                "retryable": False}
+    started = time.time()
+    result = await _send_to_extension_raw(
+        "helperApproval", {**asked, "size": body.get("size"), "modified": body.get("modified")}, timeout=10)
+    if body.get("load") is True:
+        reply = result if isinstance(result, dict) else {}
+        outcome = (reply.get("code") if reply.get("error") else reply.get("decision")) or "unchecked"
+        _audit("loadHelper", asked, outcome == "approved", None if outcome == "approved" else outcome,
+               (time.time() - started) * 1000)
+    return result
+
+
+def _audit_helper_decision(data):
+    """The user's Approve or Decline in the toolbar popup, as the extension reports it."""
+    params = {key: data[key][:_HELPER_TEXT_CHARS] for key in ("domain", "path", "sha256")
+              if isinstance(data.get(key), str)}
+    approved = data.get("decision") == "approved"
+    _audit("helperApproval", params, approved, None if approved else "declined", 0)
+
+
 # ── Ask-before-act (docs/api-reference.md#ask-before-act) ──
 # Held actions do not run: they return needs_user (detail confirmation_required) with a token bound
 # to the exact action, parameters and tab. Without MCP elicitation the token goes back to the agent,
@@ -3763,6 +3802,10 @@ async def ws_handler(websocket):
                 entry = _credential_requests.get(_credential_code(data.get("code")))
                 if extension_ws is websocket and _credential_usable(entry):
                     await _decline_credentials(entry)
+                continue
+            if data.get("type") == "helperDecision":  # the toolbar popup's answer on a site helper (#764)
+                if extension_ws is websocket:
+                    _audit_helper_decision(data)
                 continue
             if data.get("type") == "state":
                 if extension_ws is websocket:
@@ -5957,6 +6000,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             "/api/close-tab": self.handle_close_tab,
             "/api/request-tab": self.handle_request_tab,
             "/api/tool-approval": self.handle_tool_approval,
+            "/api/helper-approval": lambda: self.send_json(200, self.run_async(_helper_approval(self.read_body()))),
             "/api/switch-tab": self.handle_switch_tab,
             "/api/new-tab": self.handle_new_tab,
             "/api/wait-for-element": self.handle_wait_for_element,
