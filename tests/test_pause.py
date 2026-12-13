@@ -96,7 +96,8 @@ class OwnedBridgePauseTests(unittest.TestCase):
                            ("/api/broadcast", {"tabIds": [5], "command": commands[0]}),
                            ("/api/keep-alive", {"tabIds": [5], "intervalSeconds": 10}),
                            ("/api/tab-pool", {"size": 2}), ("/api/pool-acquire", {}),
-                           ("/api/page-text", {"tabId": 5})):
+                           ("/api/page-text", {"tabId": 5}),
+                           ("/api/helper-approval", {"domain": "example.com", "sha256": "a" * 64, "load": True})):
             with self.subTest(path=path):
                 assert_refused(self, self.call(path, body, status=403))
         self.assertEqual(self.extension.sent(), [])

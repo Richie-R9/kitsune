@@ -62,6 +62,9 @@ class BuildExtensionTests(unittest.TestCase):
             self.assertNotIn(dropped, manifest["permissions"])
         self.assertIn("action", manifest)
         self.assertNotIn("browser_action", manifest)
+        # MV3 takes the pages' policy as an object; none of the extension's pages loads in a frame.
+        self.assertEqual(manifest["content_security_policy"],
+                         {"extension_pages": "script-src 'self'; object-src 'self'; frame-ancestors 'none';"})
         self.assertNotIn("browser_specific_settings", manifest)
         isolated = [entry for entry in manifest["content_scripts"] if "world" not in entry]
         for entry in isolated:
@@ -115,6 +118,14 @@ class BuildExtensionTests(unittest.TestCase):
         (out / "a.js").write_text("el.innerHTML = html;\nsetTimeout('x()', 1);\n")
         with self.assertRaisesRegex(build_extension.BuildError, "innerHTML.*\n.*string timer"):
             build_extension.check_signed(out)
+
+    def test_no_extension_resource_loads_in_a_frame(self):
+        # Agent JavaScript (developer build) runs in the content script's world, which may load the
+        # extension's own files in a frame and reach that frame's extension API, storage included.
+        for variant in ("dev", "signed"):
+            manifest = json.loads((self.build(variant) / "manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("frame-ancestors 'none'", manifest["content_security_policy"], variant)
+            self.assertNotIn("web_accessible_resources", manifest)
 
     def test_repository_manifest_matches_project_version(self):
         manifest = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))

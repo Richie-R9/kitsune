@@ -1881,7 +1881,9 @@ let paused = false;
 const pausedLoaded = (async () => {
   try {
     paused = (await browser.storage.local.get(PAUSED_KEY))[PAUSED_KEY] === true;
-  } catch { /* unreadable storage: not paused */ }
+  } catch (e) {  // unreadable storage: not paused, and said so
+    console.error('[Kitsune] the Pause state could not be read:', e);
+  }
   if (paused) showPaused();
 })();
 function pausedError(command) {

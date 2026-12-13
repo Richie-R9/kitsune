@@ -64,8 +64,11 @@ with the token are not restricted.
 What you set in the extension (the tools that need approval, **Sites agents may not open**, Pause,
 your decisions on site helpers) is kept in the extension's storage. Agent JavaScript on the
 developer build runs in the extension's content script, so Kitsune removes the storage API from
-there before any agent code runs: that code cannot read or change these settings. A browser that
-does not let it be removed gets no agent JavaScript (`not_supported`).
+there before agent code runs, and none of the extension's own pages or files loads in a frame,
+where that code could reach the API again or press the options' buttons: it cannot read or change
+these settings. A browser that does not let the API be removed gets no agent JavaScript
+(`not_supported`). Local Python is not covered: a `browser_run_python` script can reach the browser
+profile's files, like any local program.
 
 **Recommended:** use a separate browser profile with only the accounts the agent needs (no
 banking, mail or work SSO), require approval for actions you want to see first, and treat saved

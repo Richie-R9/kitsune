@@ -294,6 +294,24 @@ class RealBrowserNavigationDomainHistoryTests(_NavigationDomainCase):
         self.assertEqual(len(self.localhost_requests()), sent, "nothing was sent to the denied host")
 
 
+# Agent JavaScript frames one of the extension's files and reports what it reaches there: the frame's
+# document, and the extension API of the frame's world.
+FRAMED_EXTENSION_FILE = """new Promise(done => {
+  const frame = document.createElement('iframe');
+  const reached = () => {
+    const found = { document: false, api: false };
+    try { found.document = frame.contentDocument !== null; } catch (e) {}
+    try { found.api = typeof frame.contentWindow.wrappedJSObject.browser === 'object'; } catch (e) {}
+    frame.remove();
+    done(JSON.stringify(found));
+  };
+  frame.onload = () => setTimeout(reached, 300);
+  setTimeout(reached, 3000);
+  frame.src = browser.runtime.getURL(%s);
+  document.body.append(frame);
+})"""
+
+
 class _OptionsDeniedDomainCase(_NavigationDomainCase):
     """The user denies localhost, the fixture site's other host, on the options page (#763)."""
 
@@ -388,6 +406,12 @@ class RealBrowserOptionsDeniedDomainTests(_OptionsDeniedDomainCase):
             self.assertTrue("error" in reply or reply.get("result") == "undefined", reply)
         # Its own page's storage is the page's, as before.
         self.assertEqual(self.call("/api/js", {"tabId": tab, "code": "typeof localStorage"}).get("result"), "object")
+        # Nor through a frame of one of the extension's own files, whose world has that API again and,
+        # for the options page, buttons that save: no such file loads in a frame.
+        for path in ("options/options.html", "popup/popup.html", "icons/icon-48.png", "manifest.json"):
+            with self.subTest(frame=path):
+                reply = self.call("/api/js", {"tabId": tab, "code": FRAMED_EXTENSION_FILE % json.dumps(path)})
+                self.assertEqual(json.loads(reply.get("result", "null")), {"document": False, "api": False}, reply)
         time.sleep(1)
         self.assertEqual(self.call("/api/status").get("deniedDomains"), ["localhost"])
         self.assertEqual(self.options()["after"]["value"], "localhost")

@@ -23,7 +23,9 @@ local program with the bridge token reaches the bridge directly. See [Security](
 - Every command is refused with `paused_by_user`: reads, writes, new tabs, scripts, batches and
   real mouse or keyboard input. The agent is told to tell you and wait, not to retry or work
   around it. A script that is running stops at its next browser call, and what it already did
-  stays done; a new script does not start, so its local Python does not run either.
+  stays done; a new script does not start, so its local Python does not run either. Only in the
+  seconds after a bridge restart, before the extension has connected again, a script can start;
+  its browser calls are refused all the same.
 - The toolbar button shows `||` and the title **Kitsune (paused)**. With requests waiting for you
   it keeps their count, on an amber badge. The [Chrome build](development.md#chrome-build-proof-of-concept)
   shows neither.

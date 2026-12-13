@@ -3,29 +3,32 @@
 
 (function() {
   'use strict';
-  // Agent JavaScript (developer build) is evaluated in this script's world, whose extension API has
-  // storage: the user's settings (the tools that need approval, the denied domains, Pause, approved
-  // site helpers). Nothing here uses it, so it is removed before any agent code can run; the
-  // background page and the extension's own pages keep theirs. true: it could not be removed, and
-  // agent code is refused.
-  const SETTINGS_REACHABLE = (() => {
-    try {
-      delete browser.storage;
-      return browser.storage !== undefined;
-    } catch (e) {
-      return !(e instanceof ReferenceError);  // no extension API at all: the Chrome build's page world
-    }
-  })();
-  const CONTENT_VERSION = 53;
-  if (window.__claudeBridgeVersion >= CONTENT_VERSION) return;
-  window.__claudeBridgeVersion = CONTENT_VERSION;
-
   // scripts/build_extension.py sets 'signed' and strips @kitsune-dev-only regions:
   // Mozilla policy forbids running code that is not part of the signed package.
   const KITSUNE_BUILD = 'dev';
   // true only in chrome/page-world.js, the Chrome build's copy of this script for the page's main
   // world (scripts/build_extension.py): a page can fake any global this script could test instead.
   const KITSUNE_MAIN_WORLD = false;
+  // Agent JavaScript (developer build) is evaluated in this script's world, whose extension API has
+  // storage: the user's settings (the tools that need approval, the denied domains, Pause, approved
+  // site helpers). Nothing here uses it, so it is removed before any agent code can run, on every
+  // injection; the background page and the extension's own pages keep theirs, and the manifest's
+  // frame-ancestors keeps those pages out of a frame this world could reach into. It is checked
+  // again before each run of agent code: true means it could not be removed, and the code is
+  // refused. The page's main world has no extension API, and a `browser` there is the page's own.
+  const settingsReachable = () => !KITSUNE_MAIN_WORLD && [() => browser, () => chrome].some(api => {
+    try {
+      delete api().storage;
+      return api().storage !== undefined;
+    } catch (e) {
+      return !(e instanceof ReferenceError);  // no such global
+    }
+  });
+  settingsReachable();
+  const CONTENT_VERSION = 53;
+  if (window.__claudeBridgeVersion >= CONTENT_VERSION) return;
+  window.__claudeBridgeVersion = CONTENT_VERSION;
+
   const DEV_BUILD_ACTIONS = new Set(['executeJS', 'waitForResult']);
   const DEV_BUILD_REQUIRED = 'Agent-supplied JavaScript needs the Kitsune developer extension build; ' +
     'the signed build cannot run it (Mozilla add-on policy). See docs/installation.md#developer-build';
@@ -814,8 +817,8 @@
       'find':                  () => findElements(msg.query),
       'sameElement':           () => sameElement(msg.label),
       // @kitsune-dev-only:start
-      'executeJS':             () => SETTINGS_REACHABLE ? settingsReachable() : executeJS(msg.code, msg.selector),
-      'waitForResult':         () => SETTINGS_REACHABLE ? settingsReachable()
+      'executeJS':             () => settingsReachable() ? settingsRefusal() : executeJS(msg.code, msg.selector),
+      'waitForResult':         () => settingsReachable() ? settingsRefusal()
         : waitForResult(msg.code, msg.timeout, msg.pollInterval),
       // @kitsune-dev-only:end
       'highlight':             () => highlightElement(msg.selector),
@@ -3654,8 +3657,9 @@
   const JS_RESULT_LIMIT = 8000000; // the bridge WebSocket takes up to 256 MB
 
   // @kitsune-dev-only:start
-  const settingsReachable = () => ({ error: 'Agent JavaScript is not run: this browser left the extension\'s ' +
-    'storage, which holds the user\'s Kitsune settings, within its reach', code: 'not_supported', retryable: false });
+  const settingsRefusal = () => ({ error: 'Agent JavaScript is not run: this browser left the extension\'s ' +
+    'storage, which holds the user\'s Kitsune settings, within its reach', code: 'not_supported', retryable: false,
+    hint: 'Nothing ran. Use the other tools; repeating cannot succeed in this browser.' });
   // A selector or ref binds the element the code sees as __kitsuneElement (browser_evaluate);
   // a promise result is awaited.
   function executeJS(code, selector) {

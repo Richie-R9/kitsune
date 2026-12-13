@@ -474,6 +474,8 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                             or domain not in site_helpers.available(helpers)):
                         raise _Stop("script_protocol_error", "Invalid site helper request")
                     checked = await asyncio.to_thread(site_helpers.approval, helpers, domain, client, load=True)
+                    if checked.get("code") == "paused_by_user":  # #762: not a refusal a script can catch
+                        raise _Stop("paused_by_user", checked["error"], state=checked.get("state"))
                     if "source" in checked:
                         checked = {"source": base64.b64encode(checked["source"]).decode("ascii")}
                     else:
@@ -522,7 +524,7 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                       hint="Earlier operations may have taken effect. Inspect the page; do not replay the whole script. "
                            + ("Use browser_recover action=tool for direct approval/recovery, then a new script for "
                               "remaining work." if held else "Run the remaining work in a new script."))
-        if stop == "paused_by_user":
+        if "paused_by_user" in (stop, result.get("code")):
             result["hint"] = PAUSED_HINT
         elif result.get("code") in ("script_operation_limit", "script_timeout") and not _wrote(operations):
             # A read-only loop has nothing to inspect for partial writes (#618).

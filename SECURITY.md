@@ -24,8 +24,9 @@ one of the protections:
   denied list in Kitsune's options should have stopped, in the cases the guide's
   [Navigation domains](https://junyeong-nero.github.io/kitsune/docs/security/#navigation-domains)
   section says are refused or cancelled;
-- an agent changing, through Kitsune's own tools, what only you set in the extension: the tools
-  that need approval, the denied list, Pause, or your decision on a site helper;
+- an agent changing, through Kitsune's browser tools (agent JavaScript included; not the local
+  Python of `browser_run_python`, see below), what only you set in the extension: the tools that
+  need approval, the denied list, Pause, or your decision on a site helper;
 - a password or ID given to `kitsune login`, or a value the audit log redacts, showing up in a
   tool result, the audit log or the bridge log.
 

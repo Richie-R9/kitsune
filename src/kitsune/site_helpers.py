@@ -122,6 +122,8 @@ def approval(directory: str, domain: str, client, *, load: bool = False) -> dict
                                json={"domain": domain, "sha256": read["sha256"], "load": load})
     except Exception as error:  # an unreadable file or a client that failed approves nothing
         reply = {"error": f"{type(error).__name__}: {error}"}
+    if isinstance(reply, dict) and reply.get("code") == "paused_by_user":
+        return reply  # the user paused Kitsune (#762): that refusal, not one about this helper
     decision = reply.get("decision") if isinstance(reply, dict) and not failed(reply) else None
     if decision == "approved":
         return read

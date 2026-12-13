@@ -2257,12 +2257,14 @@ _REPEAT_UNSAFE_ACTIONS = WRITE_ACTIONS | {"uploadCommit", "focusElement", "blurE
 # browser permission (permission_required), until the container step names a batch action
 # (unknown_action), until the navigation names a URL that parses (invalid_url), or because the
 # target is not what the action sets (wrong_element_type), its <select> has no such option
-# (no_such_option), the Chrome build cannot capture a tab that is not shown (background_tab), or until
-# the user turns Pause off (paused_by_user).
+# (no_such_option), the Chrome build cannot capture a tab that is not shown (background_tab), until
+# the user turns Pause off (paused_by_user), or because this browser runs no agent JavaScript
+# (not_supported).
 _PERSISTENT_FAILURE_CODES = {"error_page", "ambiguous_target", "unsupported_selector", "needs_user", "user_tab",
                              "user_tab_read_only", "invalid_tab_id", "invalid_window_id", "window_unavailable",
                              "invalid_coordinates", "permission_required", "unknown_action", "invalid_url",
-                             "wrong_element_type", "no_such_option", "background_tab", "paused_by_user"}
+                             "wrong_element_type", "no_such_option", "background_tab", "paused_by_user",
+                             "not_supported"}
 
 
 def _url_matches(pattern, url, flags=0):
@@ -2350,9 +2352,10 @@ def _paused_error():
 
 
 # Routes that start agent work without one admitted action: a container whose steps would each be
-# refused inside a 200 reply, keep-alive pings, a tab pool, and a page text the cache would answer.
+# refused inside a 200 reply, keep-alive pings, a tab pool, a page text the cache would answer, and
+# a script's load of a site helper (#764).
 PAUSED_ROUTES = frozenset({"/api/batch", "/api/workflow", "/api/retry", "/api/broadcast", "/api/keep-alive",
-                           "/api/tab-pool", "/api/pool-acquire", "/api/page-text"})
+                           "/api/tab-pool", "/api/pool-acquire", "/api/page-text", "/api/helper-approval"})
 
 
 # ── History and bookmark lookup (#140, docs/api-reference.md#history-and-bookmarks) ──

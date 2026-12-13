@@ -344,6 +344,22 @@ class WorkerTests(HelperDirectoryTestCase):
                 raise OSError("bridge gone")
         self.assertIn("OSError: bridge gone", self.run_script("helpers.example_com", Broken())["hint"])
 
+    def test_a_pause_stops_the_script_at_a_helper_like_at_any_browser_call(self):
+        # #762: the bridge refuses the approval request while the user has Kitsune paused. That is not
+        # a helper waiting for approval: the script cannot catch it, and is not told to run again.
+        self.save("example.com.py", SHOP)
+        paused = {"error": "Kitsune is paused by the user; nothing was done", "code": "paused_by_user",
+                  "retryable": False, "hint": "Tell the user and wait", "state": {"paused": True}}
+
+        class Paused(Client):
+            def request(self, method, route, **kwargs):
+                return dict(paused) if route == site_helpers.APPROVAL_ROUTE else super().request(method, route, **kwargs)
+        self.assertEqual(site_helpers.approval(self.directory, "example.com", Paused()), paused)
+        result = self.run_script("try:\n    helpers.example_com\nexcept Exception:\n    pass\nresult = 'went on'", Paused())
+        self.assertEqual((result["ok"], result["code"], result["state"]), (False, "paused_by_user", {"paused": True}))
+        self.assertEqual(result["hint"], script_runner.PAUSED_HINT)
+        self.assertNotIn("result", result)
+
     def test_the_bytes_that_run_are_the_bytes_that_were_approved(self):
         # The file changes while the user's decision is looked up: the script runs what was hashed.
         self.save("example.com.py", "VALUE = 'approved'\n")
