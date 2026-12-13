@@ -1,22 +1,21 @@
 # Python API
 
-The `kitsune` package drives the browser you already have open from Python, through the same
-extension and bridge as the MCP server. The MCP server gives an agent a small tool surface; the
-Python API reaches every capability, `storage` and `history` included. Both follow the same
-[shared-browser rules](api-reference.md#shared-browser).
+The `kitsune` package lets you drive your open Firefox-based browser directly from Python through
+the same extension and local bridge used by the MCP server. It exposes every capability—including
+`storage` and `history`—under the same [shared-browser rules](api-reference.md#shared-browser).
 
 ```bash
 pip install kitsune-browser      # or: uv add kitsune-browser
 ```
 
-It needs the Kitsune extension ([Installation](installation.md)). Keep scripts on the same
-version as your MCP clients, since they share one bridge.
+Make sure the Kitsune browser extension is [installed](installation.md), and keep `kitsune-browser`
+on the same version as your MCP clients since they share one bridge.
 
 ```python
 import kitsune
 
-browser = kitsune.connect()                        # starts the bridge if none runs
-tab = browser.new_tab("https://news.ycombinator.com")   # a background tab
+browser = kitsune.connect()                              # starts the bridge if needed
+tab = browser.new_tab("https://news.ycombinator.com")    # opens in the background
 for link in tab.query(".titleline > a", fields=["text", "href"], limit=3):
     print(link["text"], link["href"])
 tab.close()
@@ -24,28 +23,30 @@ tab.close()
 
 ## Connecting
 
-`kitsune.connect()` starts the shared bridge if needed, waits for the extension and returns a
-`Browser`; it raises `ConnectionFailed` if the extension is not connected.
+`kitsune.connect()` starts the shared bridge if none is running, waits for the extension to connect,
+and returns a `Browser` instance (or raises `ConnectionFailed`).
 
 | Argument | Default | Effect |
 | --- | --- | --- |
-| `user_tabs` | `read-only` | `writable` lets this client write your tabs ([Protecting your tabs](your-tabs.md#protecting-your-tabs)) |
-| `confirm` | `None` | Decides on held actions; see [Ask-before-act](#ask-before-act) |
-| `replace_bridge` | `False` | Replace a running bridge of another build (which drops its clients' state) |
+| `user_tabs` | `"read-only"` | `"writable"` allows writing your tabs without handoff ([Protecting your tabs](your-tabs.md#protecting-your-tabs)) |
+| `confirm` | `None` | Callback deciding held actions; see [Ask-before-act](#ask-before-act) |
+| `replace_bridge` | `False` | Replace a running bridge from another build (drops existing clients' state) |
 
-`KITSUNE_HTTP_PORT`, `KITSUNE_TOKEN` and `KITSUNE_HOME` choose the bridge
-([Configuration](configuration.md)). A bridge of another build raises `ConnectionFailed`
-(`bridge_version_mismatch`).
+`KITSUNE_HTTP_PORT`, `KITSUNE_TOKEN`, and `KITSUNE_HOME` select the bridge
+([Configuration](configuration.md)). Connecting to a bridge from another build raises
+`ConnectionFailed` (`bridge_version_mismatch`).
 
-An application that already owns a `BridgeClient` can wrap it with `Browser(existing_client)`,
-keeping its identity and permissions. `Browser` is an API wrapper, not a sandbox.
+If your application already manages a `BridgeClient`, wrap it via `Browser(existing_client)` to
+preserve its identity and permissions. `Browser` is a thin API wrapper, not a sandbox.
 
 ## Python scripting through MCP
 
-`browser_run_python(code, timeout=30)` is one of the [default tools](tools.md#default-tools).
-It runs ordinary local Python with host file, environment, subprocess and network access:
-**not a sandbox**. Approvals and tab protection apply to the supplied browser API, not to
-arbitrary code. Set `KITSUNE_SCRIPTING=0` for clients you don't trust with local code.
+`browser_run_python(code, timeout=30)` is part of the [default tool surface](tools.md#default-tools).
+
+!!! warning "Local Python—not a sandbox"
+    `browser_run_python` runs standard local Python with full host file, environment, subprocess,
+    and network access. Approvals and tab protection govern the supplied browser API, not arbitrary
+    Python code. Set `KITSUNE_SCRIPTING=0` for clients you do not trust with local code execution.
 
 ```python
 for target, value in {"#name": "Ada", "#note": "Please review."}.items():
@@ -53,256 +54,175 @@ for target, value in {"#name": "Ada", "#note": "Please review."}.items():
 result = tab.snapshot()
 ```
 
-- `browser` is the API, routed through the MCP session. **Don't call `kitsune.connect()`.**
-- `time`, `re` and `json` are preloaded; import any other module yourself.
-- `tab` is the MCP-selected tab at start, else the tab you are viewing. Scripts don't change the
-  MCP selection. `browser.tabs()` returns dicts with real tab ids (not MCP list indexes); wrap one
-  with `browser.tab(t["id"])`.
-- Scripts manage tabs on the default surface, where `browser_tabs` lists only the handoff request
-  (#698): `browser.tabs()` lists them, `browser.new_tab(url)` opens one in the background,
-  `browser.tab(id)` works in any tab without switching your view, and `tab.close()` closes one.
-- Each run has fresh variables and a temporary working directory; tabs persist. No top-level
-  `await`. A `NameError` gets a hint to get the tab again with `browser.tab(id)` and define
-  values again. A `script_error` before any API call says no browser operation ran; one after
-  reads and navigations only says nothing was written, so the fixed script can run again (#680).
-- Return data with `print(...)` or a JSON-compatible `result`. Intermediate reads are not sent to
-  the model. To show the model an image, set `result` to PNG or JPEG bytes, such as
-  `result = browser.tab(tab_id).screenshot(preview=True)` for any tab, one the script opened
-  included (#698): the reply has that image and the usual JSON (`ok`, `output`, `operations`,
-  no `result`). `preview=True` downscales a capture over about 950,000 base64 characters to a
-  JPEG, as `browser_take_screenshot` does; a full-resolution capture can be too large for the
-  client. Other bytes are not JSON and fail as before.
-- A script that prints nothing and assigns no `result` (`result = None` is an assignment) returns
-  what its last operation changed, when that was a successful `click`, `type`, `fill`,
-  `select_option`, `check`, `press`, `hover`, `navigate` or a `submit_form` that loaded another
-  page (`navigated`, #586): `result` is
-  `{"last_action": "/api/click", "snapshot": "…", "snapshot_delta": true}`, the action's own
-  [post-action snapshot](api-reference.md#post-action-snapshots) with its `no_visible_change`,
-  `navigated`, `snapshot_truncated` and `snapshot_hint`. Nothing is returned after a read, a wait
-  or a `submit_form` that loaded nothing, for a full snapshot
-  taken without the settle wait (`KITSUNE_POST_ACTION_SNAPSHOT=full`), or while a navigation is
-  still loading (`navigation_pending`).
-- Limits: 64,000 bytes of code; 16,000 bytes of output and result combined (bytes, not
-  characters); 100 API calls; 30 s default deadline, 120 s max.
-- The 101st call, or the first call after the deadline, is not sent: it raises `ScriptLimit`
-  (`code` `script_operation_limit` or `script_timeout`). It is a `BaseException`, so
-  `except Exception` and `except KitsuneError` let it through while `finally` and
-  `except ScriptLimit` run; print what the loop collected there. The next call stops the script.
-  A call still waiting for its reply at the deadline raises it too, and stays `unknown` in
-  `operations`: the bridge may still run it.
-  Uncaught, the script ends with that code, its printed output and its `result` variable, if it
-  set one. `browser.calls_left` and `browser.seconds_left` give the budget left. When every
-  operation was a read or a navigation, the hint says nothing was written.
-- A failed read or wait raises its exception in the script, as outside scripts: `text`,
-  `snapshot`, `find`, `query`, `forms`, `info` and `wait_for` (except `js=`, which runs JavaScript
-  in the page). Catch `TimedOut` or `KitsuneError` (both are defined in the script) to go on; the
-  call stays `failed` in `operations`. Uncaught, it ends the script like any failed call.
-- Any other failed API call stops the script, even if caught, and so does every call that needs
-  you or that policy refuses (`needs_user`, tab ownership, read-only mode), reads included. Printed
-  output up to the stop is returned, `result` is not. Earlier writes stay applied: observe the
-  page and run only the remaining work, never replay the script. An approval stop names a
-  `recovery_tool` for `browser_recover` (`action: "tool"`). A tool [you require approval for](your-tabs.md#tools-that-need-your-approval)
-  pauses the script instead, without counting against the deadline.
-- A failure's `hint`, in `failed_operation` or a caught `KitsuneError`, names `tab.snapshot()`
-  and `tab.wait_for(target=...)` where a direct tool's names `browser_snapshot` and
-  `browser_wait_for` (#685).
-- A ref dies when an action loads another document, even a reload of the same URL. Links and
-  fields are followed: when the tab is your client's own and its new page lists exactly one link
-  with the same name and the same destination, or (#616) is back at the URL the ref's snapshot
-  was taken on and lists exactly one textbox, searchbox, combobox or spinbutton with the same name
-  and the same tag, `type`, `name` and `id`, the action runs on that element and reports
-  `remapped: {from, to, role, name}` in its result and its `operations` entry. Only refs from
-  `tab.snapshot()` are followed this way. Any other stale ref fails as `stale_ref`: target by
-  selector, use the refs `tab.navigate(url)` returns in `r['snapshot']`, or take a new snapshot.
-- An agent tab dismisses a confirm or prompt no policy answers. A script whose action opened one
-  returns `dialogs` (the last 5, each with its `operation` index) and, for a dismissed confirm or
-  prompt, `dialog_hint`, whether or not it printed the action's reply; that operation's entry has
-  `dialog: "dismissed"` (or `"shown"`). Call `tab.handle_dialogs(accept=True)` and repeat the
-  action, in the same script if you like.
-- A script whose actions started downloads returns `downloads` (the last 5, each with its
-  `operation` index), whether or not it printed the action's reply. See
-  [Downloads an action starts](api-reference.md#downloads-an-action-starts).
-- A load that the user's [navigation domains](security.md#navigation-domains) cancelled and that
-  a reply reports as a `warning` is listed in `navigation_warnings` (the last 5, each with its
-  `operation` index), since a read such as `tab.text()` returns only its value.
-- While the user has Kitsune [paused](your-tabs.md#pause), every browser call is refused with
-  `paused_by_user`, reads and `browser.batch` and the other containers too, and a script cannot
-  catch it: it stops with that `failed_operation`. Earlier operations stay done. A script called
-  while paused does not start.
-- The worker is killed 2 s after the deadline; a command already sent may still finish, so read
-  the page before writing again.
-- `help(tab.query)` prints a method's signature. A `Tab` or `Browser` call with unknown, missing or
-  extra arguments fails with a `TypeError` and that signature in the output.
+### Runtime environment and tabs
 
-Keep output bounded on long pages: read a known region or a bounded index first, then a scoped
-snapshot of the section you found.
+- **Pre-bound objects:** `browser` is wired into the current MCP session (**do not** call `kitsune.connect()`), and `tab` points to the MCP-selected tab (or your active tab if none is selected). `time`, `re`, and `json` are preloaded; import any other module normally.
+- **Tab management:** Scripts handle tab operations directly—`browser.tabs()` returns tab dicts (wrap with `browser.tab(t["id"])`), `browser.new_tab(url)` opens a background tab, `browser.tab(id)` works on any tab without switching your view, and `tab.close()` closes it. Scripts do not change the MCP tab selection.
+- **Fresh state per run:** Every call runs with fresh local variables and a temporary working directory (browser tabs persist). Top-level `await` is not supported.
+- **Introspection:** Use `help(tab.query)` to print any method signature; invalid arguments raise `TypeError` with the signature included. A `NameError` hints to re-fetch tabs via `browser.tab(id)`.
 
-```python
-links = tab.query("nav a[href]", fields=["text", "href"], limit=200)
-matches = [l for l in links if "delivery" in l.get("text", "").casefold()]
-result = {"matches": matches[:5], "more": len(matches) > 5}
-```
+### Returning values and screenshots
 
-Output and result over the limit are cut, not failed: the script runs to its end and the reply has
-`ok: true`, `truncated: true` and `dropped_bytes` (the UTF-8 bytes left out). Printed output keeps
-its first 16,000 bytes; `result` gets what the output left, a string cut to its start and any
-other value to the start of its JSON text (a string). The cut content is incomplete: no match in
-it is not absence from the page, so make a new, smaller read-only observation for the rest.
-`operations` lists what the script did; do not replay it.
+- **Output channels:** Return data via `print(...)` or by assigning a JSON-serializable `result`. Intermediate reads are not sent to the model.
+- **Returning images:** Assign PNG or JPEG bytes to `result` to send an image directly to the model:
 
-Each `operations` entry has `route`, `status` (`ok`, `failed`, or `unknown` for a call cut off by
-the deadline), `tab_id`, `remapped` when a ref was followed, and `method` only when it is `GET`.
-Over 10 operations the list is summarized:
-`{"count": 100, "by_route": {"/api/navigate": 50, "/api/page-text": 50}, "tab_id": 7, "notable": [...], "last": [...]}`.
-`notable` keeps every entry that failed, is `unknown`, was remapped or used another tab (up to
-10, then `notable_more`), and `last` the last 3 others, each with its `index`.
+    ```python
+    result = browser.tab(tab_id).screenshot(preview=True)
+    ```
 
-[Setup](installation.md#agent-skill) installs the `kitsune-browser` agent skill, a short guide to
-this workflow that clients load when a browser task starts
-([source](https://github.com/junyeong-nero/kitsune/blob/main/src/kitsune/skill/SKILL.md)).
+    `preview=True` downscales captures over ~950,000 base64 characters to JPEG (matching `browser_take_screenshot`), avoiding oversized client payloads.
+- **Automatic last-action snapshot:** If a script prints nothing and leaves `result` unassigned (`result = None` counts as assigned), Kitsune automatically returns the post-action snapshot of its last successful action (`click`, `type`, `fill`, `select_option`, `check`, `press`, `hover`, `navigate`, or a navigating `submit_form`):
+  `{"last_action": "/api/click", "snapshot": "…", "snapshot_delta": true}` along with its [post-action metadata](api-reference.md#post-action-snapshots). Nothing is auto-returned after reads, waits, non-navigating submits, pending navigations, or `KITSUNE_POST_ACTION_SNAPSHOT=full`.
+- **Keeping output bounded:** Filter long pages in Python before returning:
+
+    ```python
+    links = tab.query("nav a[href]", fields=["text", "href"], limit=200)
+    matches = [l for l in links if "delivery" in l.get("text", "").casefold()]
+    result = {"matches": matches[:5], "more": len(matches) > 5}
+    ```
+
+    Output exceeding the 16,000-byte cap is truncated rather than failed (`ok: true`, `truncated: true`, `dropped_bytes`). `print()` output gets priority up to 16,000 bytes, and `result` receives whatever space remains. Never treat missing items in truncated output as absent from the page—run a smaller read-only query instead.
+
+### Execution limits
+
+| Limit | Value |
+| --- | --- |
+| Code size | 64,000 bytes |
+| Combined `output` + `result` | 16,000 bytes (UTF-8) |
+| Browser API calls | 100 per script |
+| Timeout | 30 s default, 120 s max (worker killed 2 s past deadline) |
+
+- Check remaining budget with `browser.calls_left` and `browser.seconds_left`.
+- Hitting the 101st call or the deadline raises `ScriptLimit` (`script_operation_limit` or `script_timeout`) without sending the call. Because `ScriptLimit` inherits from `BaseException`, `except Exception` / `except KitsuneError` won't swallow it, while `finally` and `except ScriptLimit` still run so you can print partial progress.
+- An in-flight call interrupted by the deadline is marked `unknown` in `operations` (the bridge may still complete it—read the page before retrying writes).
+
+### Errors, approvals, and side-channel reports
+
+- **Catchable read/wait errors:** Failed `text`, `snapshot`, `find`, `query`, `forms`, `info`, and `wait_for` (except `js=`) calls raise `TimedOut` or `KitsuneError` (both preloaded), which scripts may catch to keep going.
+- **Fatal stops:** Any other failed API call—and any policy/approval refusal (`needs_user`, read-only tab, `paused_by_user`), reads included—terminates the script immediately (uncatchable). Printed output up to the failure is returned; earlier writes remain applied, so inspect the page and run only the remaining steps.
+    - Tools requiring [extension approval](your-tabs.md#tools-that-need-your-approval) pause the script mid-run without consuming timeout budget.
+    - Other approval holds stop with `failed_operation.recovery_tool` for `browser_recover(action="tool")`.
+    - Errors before any write note that nothing was written so a fixed script can safely rerun; hints automatically reference Python methods (`tab.snapshot()`, `tab.wait_for(...)`).
+- **Smart ref remapping:** When a navigation invalidates a `tab.snapshot()` ref on an agent's own tab, Kitsune automatically follows it if the new page has a unique matching link (same name & URL) or returns to the original URL with a unique matching input (`textbox`, `searchbox`, `combobox`, `spinbutton` with same name, tag, `type`, `name`, `id`), reporting `remapped: {from, to, role, name}`. All other stale refs fail with `stale_ref`.
+- **Automatic side-channel fields:** Regardless of what the script prints, the response surfaces recent `dialogs` (plus `dialog_hint` for auto-dismissed confirm/prompt dialogs—call `tab.handle_dialogs(accept=True)` and retry), started `downloads` ([details](api-reference.md#downloads-an-action-starts)), and blocked-domain `navigation_warnings` ([Navigation domains](security.md#navigation-domains))—up to 5 each, tagged with their `operation` index.
+- **Operation trace:** `operations` records `{route, status, tab_id}` per call (plus `remapped` and `method: "GET"` when applicable). Above 10 operations it compacts into `{count, by_route, tab_id, notable, last}`.
+
+[Setup](installation.md#agent-skill) installs the `kitsune-browser` agent skill
+([source](https://github.com/junyeong-nero/kitsune/blob/main/src/kitsune/skill/SKILL.md)), a compact
+workflow guide clients load when browser tasks start.
 
 ### Site helpers
 
-Scripts can reuse Python an agent saved for a site earlier (#743). Helpers are off by default:
-set `KITSUNE_HELPERS=1` in the MCP client's environment to turn them on. A helper is code that a
-later script runs without showing it in the call you see or approve, so turn them on only if you
-read the files. While they are off, a script that uses `helpers` fails with that setting's name,
-and no result names a helper.
+Site helpers let scripts reuse Python functions saved for specific websites.
 
-Each helper file also needs your approval (#764). Approval is for the file's exact content,
-together with its notes file when there is one: a new file, or one whose code or notes changed by
-one byte, is pending. So is one whose notes were added or removed. A pending helper is not loaded
-and no result names it. Kitsune's toolbar popup lists it once a script asks for it or works in a
-tab on its site, with the domain, the file's path, its size, when it changed and whether notes
-are included, and **Approve** and **Decline**. The popup does not show the code or the notes:
-read the files where they are.
+!!! warning "Off by default—explicit approval required"
+    Set `KITSUNE_HELPERS=1` in your MCP client environment to enable helpers. Because helpers run as
+    local Python whose source is not shown in the invoking script, **every helper file (and its
+    optional notes file) must be approved in the toolbar popup** before loading—and re-approved
+    whenever either file changes by even one byte. Always read the files on disk before approving.
 
-- Until you approve, `helpers.<name>` fails with `helper_not_approved`, and the error names the
-  popup.
-- A declined file stays unloaded and is not listed again until it changes.
-- Deleting a file does not remove its card from the popup: decline it there.
-- The bridge reads the file in its own `~/.kitsune/helpers/` and asks about what it read, so the
-  card describes that file, whoever sent the request.
-- A helper file over 1,000,000 bytes is not loaded, and you are not asked about it.
-- A helper saved before approvals existed needs approval once.
-- The extension keeps the decisions in its own storage, not in `~/.kitsune`, where a script could
-  write them. Without a connected extension nothing is approved.
-- A script's loads (`loadHelper`) and your decisions (`helperApproval`) are in the
-  [audit log](api-reference.md#audit-log), with the file's path and SHA-256.
+#### Layout and usage
 
-This is a check, not a sandbox. A script is local Python and can read and `exec` a file itself.
-The approval covers a later, well-behaved agent that follows Kitsune's hint into code nobody
-reviewed. An approval kept in the browser profile is out of a script's ordinary reach, not out of
-a local program's.
+Save one module per domain under `~/.kitsune/helpers/` (`$KITSUNE_HOME/helpers/`—create the directory
+yourself):
 
-Save one module per domain in `~/.kitsune/helpers/` (`$KITSUNE_HOME/helpers`), with optional notes
-beside it. Kitsune does not create the directory.
-
-The tool description does not mention helpers. Once a helper exists, an agent learns about it from
-the hint in its results; before that, only from you or an agent skill. Ask the agent to save a
-helper for a site once it has worked out a task there.
-
-```
-~/.kitsune/helpers/example.com.py   # helpers.example_com
-~/.kitsune/helpers/example.com.md   # notes, optional
+```text
+~/.kitsune/helpers/example.com.py   # accessed as helpers.example_com
+~/.kitsune/helpers/example.com.md   # optional notes
 ```
 
-Write plain functions that take a tab or the browser as arguments:
+Write ordinary functions that accept `tab` or `browser`:
 
 ```python
-# example.com.py
+# ~/.kitsune/helpers/example.com.py
 def search(tab, query):
-    """Search the shop and return the result titles."""
+    """Search the shop and return result titles."""
     tab.fill("input[name=q]", query)
     tab.press("Enter")
     tab.wait_for(target=".results")
     return [r["text"] for r in tab.query(".results h2", fields=["text"])]
 ```
 
+Call them from any `browser_run_python` script (dots and hyphens become underscores):
+
 ```python
 result = helpers.example_com.search(tab, "green tea")
 ```
 
-- `helpers.<name>` loads `<domain>.py`, with dots and hyphens as underscores. Each script loads
-  it from disk on first use, so an edit takes effect in the next script, once you approved it.
-  `help(helpers.example_com)` shows its functions; `print(helpers)` lists the directory's helpers.
-- A helper that fails to import fails only a script that uses it, with an `ImportError` that names
-  the file. A missing helper raises `AttributeError`.
-- A helper you have not approved as it is raises `HelperNotApproved`, an `AttributeError` and a
-  `KitsuneError`: `error.state["decision"]` is `pending`, `declined`, `too_large` or `unchecked`
-  (no answer from the extension, or the file changed while it was checked). A script asks once
-  about a refused helper; later uses raise the same error. Uncaught, it is the script's result,
-  with `code`, `hint` and `state`.
-- A tab matches the helper of its hostname, without a leading `www.`, else of the nearest parent
-  domain: `docs.example.com` uses `example.com.py`. Only `http` and `https` tabs match.
-- The first script result in an MCP session that involves a tab with a helper has a `helpers`
-  line: the script's tab and the tabs its operations used or opened. It names the domain, the
-  helper's public functions and classes, its notes when you approved them with it, and when the
-  file or the notes last changed:
+- **Live reload & discovery:** `helpers.<name>` loads from disk on first access per script. Use `help(helpers.example_com)` to inspect functions and `print(helpers)` to list available helpers.
+- **Domain matching:** Matches the tab's hostname (ignoring leading `www.`) or its nearest parent domain (`docs.example.com` → `example.com.py`) on `http`/`https` tabs.
+- **Session hint:** The first script result in a session touching a tab with an approved helper adds a one-line `helpers` summary naming its functions, notes file, and modification date:
   `"helpers": "example.com (search; notes example.com.md; modified 2026-12-01) -> help(helpers.example_com)"`.
-  Each domain is named once per session. Without an approved helper for the tabs, nothing is added.
-- Helpers break when a site changes; treat them as a starting point and check the result.
-- Approved helpers run as local Python with the same trust as scripts ([Security](security.md)).
+  *(The tool schema does not advertise helpers—ask your agent to save a helper once it figures out a site.)*
+
+??? note "Approval mechanics and error details"
+    - **Approval card:** Triggered in the toolbar popup when a script requests a helper or works on its domain. Shows domain, path, size, last-modified time, whether notes exist, and **Approve** / **Decline** (read the file at the listed path before approving).
+    - **Storage & limits:** Decisions are stored in extension storage (not `~/.kitsune/`). Files over 1,000,000 bytes are rejected (`too_large`). Deleting a file prevents loading; click **Decline** in the popup to dismiss its card. All loads (`loadHelper`) and decisions (`helperApproval`) are recorded with file SHA-256 in the [audit log](api-reference.md#audit-log).
+    - **Errors:** Unapproved helpers raise `HelperNotApproved` (subclass of `AttributeError` and `KitsuneError`) with `error.state["decision"]` in `pending`, `declined`, `too_large`, or `unchecked`. Missing helpers raise `AttributeError`; broken imports raise `ImportError`.
+    - **Not a sandbox:** Approval stops a well-behaved agent from blindly running unreviewed code via Kitsune's hint, but local Python scripts can still `exec` files directly. Treat helpers as starting points—sites change.
 
 ## Tabs
 
-| `Browser` method | Returns |
-| --- | --- |
-| `tabs()` | `list[dict]`: `id`, `url`, `title`, `active`, `windowId`, `index`, `owned` |
-| `new_tab(url="about:blank", wait=True, timeout=15000)` | A `Tab` for a new background tab. A load still pending after `timeout` raises `TimedOut`, with the tab id in `error.result["tabId"]`, unless the page's DOM is parsed by then |
-| `tab(tab_id)` | A `Tab` for an existing tab |
-| `active_tab()` | The tab you are viewing (`ambiguous_target` with several windows) |
+### `Browser` tab methods
 
-| `Tab` method | Does |
+| Method | Returns |
 | --- | --- |
-| `close(force=False)` | Close this client's tab; `force` disarms `beforeunload` |
-| `show()` | Switch your view to the tab |
+| `tabs()` | `list[dict]` with `id`, `url`, `title`, `active`, `windowId`, `index`, `owned` |
+| `new_tab(url="about:blank", wait=True, timeout=15000)` | `Tab` for a new background tab (raises `TimedOut` with `error.result["tabId"]` if DOM isn't parsed in time) |
+| `tab(tab_id)` | `Tab` for an existing tab |
+| `active_tab()` | The tab currently in view (`ambiguous_target` if multiple windows are open) |
+
+### `Tab` lifecycle methods
+
+| Method | Action |
+| --- | --- |
+| `close(force=False)` | Close an agent-owned tab (`force=True` bypasses `beforeunload`) |
+| `show()` | Switch browser view to this tab |
 | `wake()` | Reload a discarded tab |
-| `duplicate()` | A background copy |
-| `pin()`, `mute()`, `zoom()`, `set_zoom(factor)` | Tab state |
-| `move(window_id=None, index=-1)`, `detach()`, `resize_window(width, height)` | Placement |
-| `tag(name)` | Name the tab; `browser.tags.tab(name)`, `.list()`, `.remove(name)` |
+| `duplicate()` | Open a background copy |
+| `pin()`, `mute()`, `zoom()`, `set_zoom(factor)` | Manage tab state |
+| `move(window_id=None, index=-1)`, `detach()`, `resize_window(width, height)` | Move or resize window/tab |
+| `tag(name)` | Tag the tab (`browser.tags.tab(name)`, `.list()`, `.remove(name)`) |
 
-`browser.windows`: `list()`, `create(url=None, incognito=False)`, `close(id)`, `focus(id)`.
-`browser.pool`: `create(size, url)`, `acquire()`, `release(tab)`.
+Also available: `browser.windows` (`list()`, `create(url=None, incognito=False)`, `close(id)`,
+`focus(id)`) and `browser.pool` (`create(size, url)`, `acquire()`, `release(tab)`).
 
 ## Reading
 
 | `Tab` method | Returns |
 | --- | --- |
-| `text()` | Visible text |
-| `snapshot(target=None, *, max_depth=None, text=False)` | Accessibility-style tree with refs ([Snapshots](api-reference.md#browser_snapshottab_idnone-selectornone-refnone-max_depthnone-textfalse)). Without `text=True` it has no text lines, but still lists an `<output>` and `role=status`/`alert`/`log` elements with their text (`status "…"`, #699) |
-| `markdown(target=None)` | The page or a subtree as Markdown; an input or textarea target reads as its exact value, line breaks included |
-| `html(target)` | One element's `outerHTML` (`"html"` for the page) |
-| `query(selector, fields=None, *, limit=None)` | Fields of matching elements (50 rows unless `limit` is given, max 500; 400-char text, whole values). Warns when more matched than the default limit or 500 rows, not when an explicit `limit` cut them, and when nothing matches a tag that elements carry as their role (`article` for `role="article"`) or a snapshot's `action`/`testid` state read as an attribute (`button[action="/x"]`, named as `form[action="/x"] button`). A field other than `text`, `html` (inner markup), `href`, `value`, `src`, `alt`, `id`, `name`, `bounds` and `attrs` is read as an attribute, and one no row has (such as `outerHTML`) is named in a warning, with the field to use for `outerHTML`, `innerHTML`, `innerText`, `textContent` (`text`) and `className` (`class`), else the list of fields. `href` and `src` are absolute URLs, even when the attribute is relative |
-| `find(query)` | Elements matching a description like `"login button"`, best first |
-| `forms()` | Form fields with labels and values; warns when a value was cut |
-| `links(internal_only=False)` | Links |
-| `info()` | URL, title, `readyState`, sizes, scroll, recent dialogs |
-| `screenshot(path=None, target=None, full_page=False, format="png", preview=False)` | Image bytes, optionally written to `path`; `preview=True` returns the downscaled image `browser_take_screenshot` shows a model |
-| `evaluate(function, target=None)` | A JS function's JSON result (developer build). Page globals via `window.wrappedJSObject` |
+| `text()` | Visible page text (up to 500,000 chars) |
+| `snapshot(target=None, *, max_depth=None, text=False)` | Accessibility-style tree with refs ([Snapshots](api-reference.md#browser_snapshottab_idnone-selectornone-refnone-max_depthnone-textfalse)) |
+| `markdown(target=None)` | Page or subtree as Markdown (input/textarea targets return their exact value) |
+| `html(target)` | Element's `outerHTML` (pass `"html"` for the full page) |
+| `query(selector, fields=None, *, limit=None)` | Extracted fields from matching elements (default 50 rows, max 500) |
+| `find(query)` | Elements matching a plain-English description (e.g., `"login button"`), best first |
+| `forms()` | Form fields with labels and values |
+| `links(internal_only=False)` | Page links |
+| `info()` | URL, title, `readyState`, dimensions, scroll position, recent dialogs |
+| `screenshot(path=None, target=None, full_page=False, format="png", preview=False)` | Image bytes (optionally saved to `path`; `preview=True` downscales for models) |
+| `evaluate(function, target=None)` | JSON result of a JS function *(developer build only; use `window.wrappedJSObject` for page globals)* |
 | `dom(target=None, max_depth=None)` | Interactive elements as nested dicts |
-| `images()`, `iframes()`, `meta()`, `structured_data()`, `readability()` | Images, frames, meta tags, JSON-LD/Open Graph, main article |
+| `images()`, `iframes()`, `meta()`, `structured_data()`, `readability()` | Media, frames, metadata, JSON-LD/Open Graph, main article |
 
-Sensitive values are redacted ([Sensitive-field redaction](api-reference.md#sensitive-field-redaction)).
-Reads cut at the bridge's caps warn with a `UserWarning`; pass a `target` to read less (`text()`
-has none: use `snapshot(target, text=True)` or `query`). `text()` reads up to 500,000 characters,
-not the direct tool's 20,000: a script's reads are not model-visible, only what it prints (#630).
-For the same reason `query(..., fields=["value"])` and `forms()` return values whole up to 100,000
-characters, not the direct tools' 400 and 100, so a script can read a value and write it back. A
-value still cut ends with `…`, its row has `valueClipped: True`, and both calls warn (#650).
+**Reading details and caps:**
+
+- **Redaction & truncation warnings:** Sensitive values are automatically redacted ([Sensitive-field redaction](api-reference.md#sensitive-field-redaction)). Reads clipped by bridge limits emit a `UserWarning`—pass a narrower `target` (or use `snapshot(target, text=True)` / `query()` instead of `text()`).
+- **Higher script caps:** Because script reads aren't sent directly to the model, `text()` allows up to 500,000 characters (vs. 20,000 for the direct tool), and `query(..., fields=["value"])` / `forms()` return full values up to 100,000 characters so scripts can read-modify-write fields cleanly. Values still clipped end in `…`, set `valueClipped: True`, and warn.
+- **`snapshot()` live regions:** Even with `text=False`, `<output>` and `role="status"` / `"alert"` / `"log"` elements include their text (`status "…"`).
+- **`query()` fields & warnings:** Built-in fields are `text` (400 chars), `html` (inner markup), `href` and `src` (always resolved to absolute URLs), `value`, `alt`, `id`, `name`, `bounds`, and `attrs`. Any other field name is read as an HTML attribute; unknown fields with no matches emit a warning suggesting the right built-in field (e.g., `innerHTML` → `html`, `innerText`/`textContent` → `text`, `className` → `class`). `query()` also warns when results exceed the default 50 or hard 500 cap (not when an explicit `limit` truncates), or when a selector mistakes an ARIA role or snapshot annotation for a tag/attribute.
 
 ### Selector contract by method
 
-| Method | CSS | Ref (`e12`) | [Playwright-style](api-reference.md#target-selectors) | Matching |
+| Method | CSS | Ref (`e12`) | [Playwright-style](api-reference.md#target-selectors) | Matching rule |
 | --- | --- | --- | --- | --- |
-| Actions (`click`, `fill`, …) | Yes | Yes | Yes | Strict: ambiguous matches are refused |
+| Actions (`click`, `fill`, …) | Yes | Yes | Yes | Strict: refuses ambiguous matches |
 | `snapshot(target)` | Yes | Yes | Yes | First match |
 | `query(selector)` | Yes | No | No | Current document only |
-| `wait_for(target=)` | Yes | Yes | Yes | CSS and refs: first visible match. Playwright-style: as actions, unless `first=True` |
+| `wait_for(target=)` | Yes | Yes | Yes | CSS/refs: first visible match; Playwright-style: strict unless `first=True` |
 
-`tab.find(query)` is not `browser_find`: it has no `text`/`regex` arguments. For literal or regex
-matching, filter a scoped read in Python:
+`tab.find(query)` does not take `text`/`regex` arguments like `browser_find`. Filter a scoped read
+in Python instead:
 
 ```python
 import re
@@ -314,133 +234,130 @@ result = [line for line in lines if re.search(r"원|USD", line)][:10]
 
 | `Tab` method | Returns |
 | --- | --- |
-| `bounds(target)` | Element box, viewport and page sizes, `inView` |
-| `computed_style(target, properties=None)` | Computed CSS |
-| `explain_selector(selector)` | Match count, samples, suggestions |
-| `full_page_metrics()` | Document size, viewport, scroll, pixel ratio |
-| `highlight(target)`, `clear_highlight()` | Outline an element |
-| `watch_console(enabled=True)`, `console_logs(since=None, level=None)` | Console messages |
-| `network.start()`, `.requests(since=0)`, `.stop()`, `.clear()`, `.resources()` | Requests from resource timing (no headers or bodies) |
+| `bounds(target)` | Element bounding box, viewport/page sizes, `inView` |
+| `computed_style(target, properties=None)` | Computed CSS properties |
+| `explain_selector(selector)` | Match count, sample matches, and suggestions |
+| `full_page_metrics()` | Document size, viewport, scroll, device pixel ratio |
+| `highlight(target)`, `clear_highlight()` | Visually outline an element |
+| `watch_console(enabled=True)`, `console_logs(since=None, level=None)` | Console output |
+| `network.start()`, `.requests(since=0)`, `.stop()`, `.clear()`, `.resources()` | Resource-timing network entries (no headers or bodies) |
 
-`browser.intercept`: `add(patterns, effect="block")`, `rules()`, `log()`, `clear()`.
+Request interception: `browser.intercept` (`add(patterns, effect="block")`, `rules()`, `log()`,
+`clear()`).
 
 ## Acting
 
-Targets are a ref, CSS or a [Playwright-style selector](api-reference.md#target-selectors).
-Writes need one match, else `ambiguous_target`; `first=True` takes the first. `click` and
-`hover` take links to the same URL, or the one better `text=` match, as one target and
-report `matches` ([Strict selectors](api-reference.md#strict-selectors)).
+Targets accept a ref, CSS selector, or [Playwright-style selector](api-reference.md#target-selectors).
+Write actions require a unique match (`ambiguous_target` otherwise; pass `first=True` to pick the
+first). `click` and `hover` treat duplicate links pointing to the same URL—or a single stronger
+`text=` match—as unambiguous and report `matches` ([Strict selectors](api-reference.md#strict-selectors)).
 
-| `Tab` method | Does |
+| `Tab` method | Action |
 | --- | --- |
-| `navigate(url)`, `back()`, `forward()`, `reload(bypass_cache=False)` | Navigate. `url` may be relative to the tab's current URL (`"/deals/48"`); one that does not parse fails with `invalid_url`. A page that still looks like it is rendering (no content, a `Loading...` line, `aria-busy`) warns with the `wait_for` to use; `new_tab` warns the same way. The warning comes at the tab's first read after the navigation (`text`, `snapshot`, `query`, `forms`, `find`, `markdown`, `html`), once, and not when a `wait_for` on the tab comes first (#651) or the page has rendered by that read (#683) |
-| `click(target, button=None, modifiers=None, hold_ms=0)`, `double_click(target)` | Synthetic click; `hold_ms` for long presses. A click or other action that leaves the page looking like it is still rendering has `rendering` in its result and warns at the next read as `navigate` does (#681) |
-| `hover(target, duration_ms=0, steps=None)` | Synthetic hover; `duration_ms`/`steps` for hover-intent controls |
-| `fill(target, value)` | Replace a value |
-| `type(target, text, clear=False)` | Append to input/textarea; insert at the caret in contenteditable |
-| `fill_form(fields)` | Fill several fields keyed by ref, selector, name, label or placeholder |
-| `press(key, target=None, modifiers=None, text=None)` | Key press, e.g. `"Enter"` with `{"ctrl": True}` |
-| `select_option(target, value, by_text=False)` | Choose an `<option>` |
-| `check(target, checked=True)`, `uncheck(target)` | Checkbox or radio; an element with role `checkbox`, `switch` or `radio` is clicked once when `aria-checked` differs ([details](api-reference.md#post-apicheck)) |
-| `scroll(direction="down", amount=500, target=None)` | Scroll |
+| `navigate(url)`, `back()`, `forward()`, `reload(bypass_cache=False)` | Navigate (`url` may be relative, e.g. `"/deals/48"`; invalid URLs fail with `invalid_url`) |
+| `click(target, button=None, modifiers=None, hold_ms=0)`, `double_click(target)` | Synthetic click (`hold_ms` for press-and-hold) |
+| `hover(target, duration_ms=0, steps=None)` | Synthetic hover (`duration_ms`/`steps` for hover-intent menus) |
+| `fill(target, value)` | Replace a field's value |
+| `type(target, text, clear=False)` | Append to input/textarea, or insert at caret in contenteditable |
+| `fill_form(fields)` | Fill multiple fields keyed by ref, selector, name, label, or placeholder |
+| `press(key, target=None, modifiers=None, text=None)` | Key press (e.g., `"Enter"` with `{"ctrl": True}`) |
+| `select_option(target, value, by_text=False)` | Select an `<option>` |
+| `check(target, checked=True)`, `uncheck(target)` | Toggle checkbox/radio, including ARIA `checkbox`/`switch`/`radio` ([details](api-reference.md#post-apicheck)) |
+| `scroll(direction="down", amount=500, target=None)` | Scroll page or element |
 | `submit_form(target=None)` | Submit a form |
-| `handle_dialogs(accept=True, prompt_text=None)` | Answer future dialogs |
-| `focus(target)`, `blur(target=None)` | Focus |
-| `drag(source, destination, from_offset=None, to_offset=None)` | HTML5 drag, else pointer events; offsets `(dx, dy)` from each element's top-left corner drag between two points, also on one canvas ([details](api-reference.md#post-apidrag)) |
-| `insert(target, text, html=False, clear=False)` | Insert at an editor's caret |
-| `upload_files(paths, target=None)`, `drop(target, paths=None, data=None)` | Files into an input; drop files and data |
-| `trusted_click(target=None, …, restore_pointer=True, button="left", click_count=1, modifiers=None, hold_ms=0)` | A real OS click; moves your cursor ([details](api-reference.md#browser_trusted_clickselector-x0-y0-coordinate_spaceviewport-focusfalse-tab_idnone-firstfalse-restore_pointertrue-buttonleft-click_count1-modifiersnone-hold_ms0)) |
+| `handle_dialogs(accept=True, prompt_text=None)` | Set policy for upcoming alert/confirm/prompt dialogs |
+| `focus(target)`, `blur(target=None)` | Move or clear focus |
+| `drag(source, destination, from_offset=None, to_offset=None)` | HTML5 drag (or pointer events); `(dx, dy)` offsets support canvas drags ([details](api-reference.md#post-apidrag)) |
+| `insert(target, text, html=False, clear=False)` | Insert text/HTML at an editor caret |
+| `upload_files(paths, target=None)`, `drop(target, paths=None, data=None)` | Upload files to an input, or simulate drag-and-drop |
+| `trusted_click(target=None, …, restore_pointer=True, button="left", click_count=1, modifiers=None, hold_ms=0)` | Real OS-level click; moves your mouse cursor ([details](api-reference.md#browser_trusted_clickselector-x0-y0-coordinate_spaceviewport-focusfalse-tab_idnone-firstfalse-restore_pointertrue-buttonleft-click_count1-modifiersnone-hold_ms0)) |
 
-`ok: True` only means dispatched. Pass `expect`, e.g. `expect={"text": "Saved"}`, to raise
-`outcome_not_observed` when the effect doesn't appear ([Action outcomes](api-reference.md#action-outcomes)),
-and `wait=True` to wait for the target first ([Actionability wait](api-reference.md#actionability-wait)).
-Results list `opened_tabs` and, for clicks and hovers, `opened_popup`
-([Opened popups](api-reference.md#opened-popups)). `click`, `type`, `fill`, `select_option`,
-`check`, `press` and `hover` also return what they changed, with refs, under `snapshot`
-([Post-action snapshots](api-reference.md#post-action-snapshots)), so a full `snapshot()` is
-needed only when that is not enough.
+**Action behavior notes:**
+
+- **Dispatched ≠ succeeded:** `ok: True` only means the event was dispatched. Pass `expect={"text": "Saved"}` to verify the outcome (`outcome_not_observed` on mismatch; [Action outcomes](api-reference.md#action-outcomes)), and `wait=True` to wait until the target is actionable ([Actionability wait](api-reference.md#actionability-wait)).
+- **Rich return values:** Actions include `opened_tabs`, `opened_popup` on clicks/hovers ([Opened popups](api-reference.md#opened-popups)), and a delta `snapshot` with refs ([Post-action snapshots](api-reference.md#post-action-snapshots))—avoid extra full `snapshot()` calls when the delta is enough.
+- **Rendering warnings:** If a `navigate`, `new_tab`, or click leaves the page still rendering (empty body, `Loading...`, or `aria-busy`), the result notes `rendering` and emits a one-time warning suggesting `wait_for(content=True)` on the next read (suppressed if you call `wait_for` first or the page finishes rendering before the read).
 
 ### Editing and focus
 
-`fill` replaces a value; `type` appends (or inserts at the caret in contenteditable). For a
-caret-sensitive edit in a native field, use `press` with a character.
-`press(target=...)` dispatches to that element without focusing it; without a target it uses the
-current focus. Check the result's `effect` and `prevented`, and read the page, rather than trusting
-`ok`.
+- `fill` replaces the entire value; `type` appends (or inserts at the caret in contenteditable). For caret-sensitive edits in native inputs, use `press` with a character.
+- `press(target=...)` dispatches to that element without focusing it; omit `target` to send to the currently focused element. Inspect `effect` and `prevented`—and read the page—rather than relying on `ok` alone.
 
 ## Waiting
 
-`tab.wait_for(...)` waits up to `timeout` ms (default 10000) for one condition, else `TimedOut`
-(`code` `timeout`, `retryable=True`):
+`tab.wait_for(...)` waits up to `timeout` ms (default `10000`) for one condition, raising `TimedOut`
+(`code="timeout"`, `retryable=True`) if it expires:
 
-| Condition | Holds when |
+| Condition | Resolves when |
 | --- | --- |
-| `target=` | The first CSS or ref match is visible; a Playwright-style target (`role=button[name="New"]`, `text=Save`) resolves as `click` does, so several matches raise `ambiguous_target` unless `first=True`. `tab.click(target, wait=True)` waits and clicks in one call |
-| `text=`, `text_gone=` | Rendered text contains, or no longer contains, the literal text |
-| `url=`, `title=` | URL or title matches a JS regex |
-| `js=` | An expression returns a non-empty result (developer build) |
-| `network_idle=True` | No new resource for 500 ms |
-| `content=True` | The page shows content: not empty, no line that is only a loading placeholder, no `aria-busy` element. Needs no text of the page; a navigate's or new tab's no-content warning names it (#652) |
+| `target=` | First visible match (CSS/ref) or unambiguous match (Playwright-style, unless `first=True`). Tip: `tab.click(target, wait=True)` waits and clicks in one call. |
+| `text=`, `text_gone=` | Visible text contains (or no longer contains) the literal string |
+| `url=`, `title=` | URL or title matches a JS regular expression |
+| `js=` | JS expression returns a non-empty value *(developer build only)* |
+| `network_idle=True` | No new network resource for 500 ms |
+| `content=True` | Page has real content (not empty, no standalone loading placeholder, no `aria-busy`) |
 
-## Batches, parallel tabs and workflows
+## Batches, parallel tabs, and workflows
 
-`browser.batch(commands, tab=None)` runs [batch commands](api-reference.md#post-apibatch) in one
-request, `browser.parallel(sequences)` runs one sequence per tab, and
-`browser.workflow(name, variables)` runs a named workflow (`browser.workflows()` lists them).
-Failures don't raise: see `results` and `progress`. An unfinished call returns `call` and
-`resume_token` for `browser.resume(...)` ([Checkpoint and resume](checkpoint-resume.md)).
-`browser.retry(command, max_attempts=3)` retries retryable failures.
+| Method | Purpose |
+| --- | --- |
+| `browser.batch(commands, tab=None)` | Run [batch commands](api-reference.md#post-apibatch) in one request |
+| `browser.parallel(sequences)` | Run one command sequence per tab concurrently |
+| `browser.workflow(name, variables)` | Run a named workflow (`browser.workflows()` lists available ones) |
+| `browser.retry(command, max_attempts=3)` | Retry retryable failures automatically |
+| `browser.keep_alive(tabs)` / `stop_keep_alive()` | Prevent background tabs from unloading |
+| `browser.broadcast(tabs, command)` | Run one command across multiple tabs |
+| `browser.sync_barrier(tabs, predicate)` | Wait for a JS predicate across all given tabs |
 
-In `browser_run_python`, a script's browser calls run one at a time, also when the script
-starts threads: threads on four tabs take as long as one tab (#634). To work on several tabs at
-once, give `browser.parallel` one sequence per tab; in a local measurement, 12 navigations to
-a page answering in 1 s took 13 s with four threads and 3.2 s with `browser.parallel`.
-`help(browser.parallel)` shows a script that reads pages four tabs at a time. Its `results`
-hold one list per sequence, `r['results'][seq][step]`, where `browser.batch` would nest them
-in `results[0]`. A failed step has `error` and does not raise, and the rest of its sequence
-runs; a call refused before any step ran (`tab_required`, `tab_owned`) raises. Steps may name
-`text`, `info`, `back` and `forward` for `pageText`, `pageInfo`, `goBack` and `goForward`
-(#669). A script that only reads, navigates or runs batches and stops at its deadline or call
-limit is told to print or set `result` as it goes.
+Container calls return `results` and `progress` instead of raising on step failures. An incomplete
+call returns `call` and `resume_token` for `browser.resume(...)`
+([Checkpoint and resume](checkpoint-resume.md)).
 
-`browser.keep_alive(tabs)` / `stop_keep_alive()` prevent tab unloading,
-`browser.broadcast(tabs, command)` runs a command in each tab, and
-`browser.sync_barrier(tabs, predicate)` waits for a JS predicate in all of them.
+!!! tip "Use `browser.parallel` instead of Python threads inside `browser_run_python`"
+    Inside `browser_run_python`, browser API calls are serialized—spawning `threading.Thread`s across
+    four tabs runs no faster than one tab. Use `browser.parallel` to drive multiple tabs concurrently
+    (in local benchmarks, 12 one-second navigations dropped from 13 s with threads to 3.2 s with
+    `browser.parallel`).
+
+    - Run `help(browser.parallel)` for a multi-tab reading example.
+    - Results are indexed by sequence and step: `r["results"][seq][step]` (unlike `browser.batch`'s `results[0]`).
+    - Step failures populate `error` without stopping the sequence; upfront rejections (`tab_required`, `tab_owned`) raise immediately.
+    - Shorthand step names `text`, `info`, `back`, and `forward` map to `pageText`, `pageInfo`, `goBack`, and `goForward`.
 
 ## Browser data
 
-| Method | Returns |
+| Method | Accesses |
 | --- | --- |
-| `tab.local_storage`, `tab.session_storage`: `.get`, `.set`, `.remove`, `.clear`, `.items` | Page storage |
-| `browser.cookies.get(url=None, name=None, domain=None)`, `.set(...)`, `.remove(url, name)`, `.clear(...)` | Cookies |
+| `tab.local_storage`, `tab.session_storage` (`.get`, `.set`, `.remove`, `.clear`, `.items`) | Page storage |
+| `browser.cookies` (`.get`, `.set`, `.remove`, `.clear`) | Browser cookies |
 | `browser.clipboard.read()`, `.write(text)` | System clipboard |
 | `browser.downloads.start(url, filename=None)`, `.list(query=None)`, `.cancel(id)` | Downloads |
-| `browser.sessions.save(name, urls=None)`, `.load(name)`, `.list()`, `.delete(name)` | Cookies and localStorage saved to disk |
-| `browser.clear_browsing_data(types, since=None)` | Remove data kinds, e.g. `["cache"]` (`types` is required) |
-| `browser.history.search(query="", since=None, limit=20)`, `.visits(url)` | History, newest first |
+| `browser.sessions.save(name, urls=None)`, `.load(name)`, `.list()`, `.delete(name)` | Saved cookies and `localStorage` on disk |
+| `browser.clear_browsing_data(types, since=None)` | Clear data kinds (e.g., `["cache"]`; `types` is required) |
+| `browser.history.search(query="", since=None, limit=20)`, `.visits(url)` | Browsing history, newest first |
 | `browser.bookmarks.search(query="", limit=20)` | Bookmarks |
 
-History and bookmarks need **Allow history and bookmarks** in Kitsune's options; until then they
-raise `permission_required` ([History and bookmarks](api-reference.md#history-and-bookmarks)).
+History and bookmarks require enabling **Allow history and bookmarks** in Kitsune's options;
+otherwise they raise `permission_required` ([History and bookmarks](api-reference.md#history-and-bookmarks)).
 
 ## Errors
 
-Failures raise `KitsuneError` with `code`, `retryable`, `hint`, `state` and the full `result`
-([Action errors](api-reference.md#action-errors)). Branch on `code`. `retryable=False` means a
-write may have taken effect; check the page before repeating.
+Failures raise `KitsuneError` with `code`, `retryable`, `hint`, `state`, and the raw `result`
+([Action errors](api-reference.md#action-errors)). Branch on `code`. When `retryable` is `False`, a
+write may already have taken effect—inspect the page before repeating it.
 
 | Exception | Raised for |
 | --- | --- |
-| `ConfirmationRequired` | An action held for approval, with `token`, `expires_in`, `message`, `detail` |
-| `ConnectionFailed` (`ConnectionError`) | [Connection codes](api-reference.md#connection-diagnosis), `bridge_disconnected`, `bridge_version_mismatch` |
+| `ConfirmationRequired` | Action held for approval (`token`, `expires_in`, `message`, `detail`) |
+| `ConnectionFailed` (`ConnectionError`) | [Connection errors](api-reference.md#connection-diagnosis), `bridge_disconnected`, `bridge_version_mismatch` |
 | `TimedOut` (`TimeoutError`) | Timeouts and expired waits |
-| `KitsuneError` | Everything else (`stale_ref`, `ambiguous_target`, `outcome_not_observed`, …) |
+| `KitsuneError` | All other errors (`stale_ref`, `ambiguous_target`, `outcome_not_observed`, …) |
 
 ## Ask-before-act
 
-With [ask-before-act](api-reference.md#ask-before-act) on, held actions raise
-`ConfirmationRequired`. Repeat the call with `confirm=error.token` within `error.expires_in`
-seconds, or pass a `confirm` function to `connect()` that decides and returns `True` to resend:
+With [ask-before-act](api-reference.md#ask-before-act) enabled, held actions raise
+`ConfirmationRequired`. Either retry with `confirm=error.token` within `error.expires_in` seconds,
+or pass a `confirm` callback to `connect()`:
 
 ```python
 def ask(held):
@@ -449,22 +366,20 @@ def ask(held):
 browser = kitsune.connect(confirm=ask)
 ```
 
-User-tab writes fail with `user_tab_read_only` instead; tokens don't override tab permissions.
+Writes to user tabs raise `user_tab_read_only` instead—confirmation tokens never override tab
+permissions. While Kitsune is [paused](your-tabs.md#pause) in the toolbar popup, every browser call
+raises `KitsuneError` (`paused_by_user`); `browser.status()` still answers with `paused: True`.
 
-While the user has Kitsune [paused](your-tabs.md#pause) in the toolbar popup, every call that
-reaches the browser raises `KitsuneError` with code `paused_by_user`; `browser.status()` still
-answers, with `paused: True`.
-
-## The bridge
+## Bridge administration
 
 | `Browser` method | Returns |
 | --- | --- |
-| `status()`, `version()`, `health()` | Connection state and [diagnosis](api-reference.md#connection-diagnosis), versions |
-| `logs(limit=200)`, `audit(limit=100, since=None)` | Bridge log; [audit log](api-reference.md#audit-log) |
-| `scheduler()` | Pending commands and tab locks |
-| `policy.get()`, `policy.set(allow=None, deny=None, readonly=None, ask=None, ...)` | Bridge policy |
-| `cache(action="status", seconds=None)`, `reload_extension()` | Read cache; reload the extension |
+| `status()`, `version()`, `health()` | Connection state, [diagnosis](api-reference.md#connection-diagnosis), and versions |
+| `logs(limit=200)`, `audit(limit=100, since=None)` | Bridge log and [audit log](api-reference.md#audit-log) |
+| `scheduler()` | Pending commands and active tab locks |
+| `policy.get()`, `policy.set(allow=None, deny=None, readonly=None, ask=None, ...)` | Read or update bridge policy |
+| `cache(action="status", seconds=None)`, `reload_extension()` | Manage read cache; reload the extension |
 
-`browser.request(route, body=None, timeout=15)` calls any
-[bridge route](api-reference.md#http-bridge-endpoints), e.g.
+Call any raw [HTTP bridge route](api-reference.md#http-bridge-endpoints) via
+`browser.request(route, body=None, timeout=15)`, e.g.
 `browser.request("/api/full-page-metrics", {"tabId": tab.id})`.

@@ -8,59 +8,22 @@ cd ~/workspace/kitsune
 uv sync
 ```
 
-Register the checkout so the client runs your working tree:
+Register your working tree with an MCP client:
 
 ```bash
 claude mcp add --scope user kitsune -- uv run --directory ~/workspace/kitsune kitsune
 ```
 
-In JSON or TOML configs, use `"command": "uv"` with
-`["run", "--directory", "/Users/you/workspace/kitsune", "kitsune"]`. Load the extension from
-`extension/manifest.json` (the developer build). For the signed variant:
+*(In JSON/TOML configs, set `"command": "uv"` and `"args": ["run", "--directory", "/Users/you/workspace/kitsune", "kitsune"]`.)*
+
+Load the developer extension from `extension/manifest.json` in `about:debugging`. To test the
+signed build variant locally:
 
 ```bash
-uv run python scripts/build_extension.py signed   # then load build/extension-signed/manifest.json
+uv run python scripts/build_extension.py signed   # load build/extension-signed/manifest.json
 ```
 
-### Chrome build (proof of concept)
-
-The Chrome MV3 build (#589) connects to the bridge, reads tabs and takes screenshots; request
-interception and Firefox-only APIs do not work yet.
-It cannot cancel loads, so [navigation domains](security.md#navigation-domains) refuse only explicit
-navigations there.
-
-```bash
-uv run python scripts/build_extension.py chrome   # then load build/extension-chrome unpacked
-```
-
-The bridge accepts it only from the extension IDs in `KITSUNE_CHROME_EXTENSION_IDS`
-(comma-separated, [Configuration](configuration.md)): any Chrome extension could otherwise connect
-and receive the browser commands. Copy the ID from `chrome://extensions` (an unpacked extension's
-ID follows its directory), set the variable in the MCP client's environment, and run
-`kitsune-bridge stop` so the next start picks it up.
-
-The bridge serves one extension connection, and the newest replaces the older one. The replaced
-extension, in Chrome or Firefox, stays disconnected until you reload it or restart the browser,
-instead of taking the bridge back. Chrome restarting the extension's service worker on its own
-does not reconnect it.
-
-Screenshots (viewport, element, full page, and the inline previews) use Chrome's
-`tabs.captureVisibleTab`, which captures only the tab shown in its window. Firefox's
-`tabs.captureTab` captures any tab without showing it, and Kitsune never shows a tab to capture
-it. So on Chrome, a capture of a tab that is not shown in its window, such as a tab the agent
-opened with `new_tab`, fails with code `background_tab` (`retryable: false`, `state.windowId`).
-Nothing is shown or captured, and a discarded tab is not reloaded for it. If the tab is the
-agent's, move it into a window of its own (`browser_detach_tab`, or `tab.detach()` in a script),
-where it is shown, and capture it there. A user's tab cannot be moved (`user_tab_read_only`), so
-the user has to show it. The detached window opens unfocused; that capture was checked in
-headless Chromium, not yet in a headed Chrome with the window behind another. Chrome also:
-
-- allows two captures a second, so captures are spaced 600 ms apart (a full page of six
-  viewports takes about 3 s);
-- captures at the display's pixel ratio, so an element screenshot's `scale` above it is upscaled
-  rather than rendered sharper.
-
-To test the installed-package path, build both wheels and run from them:
+To test the built wheel packages end to end:
 
 ```bash
 uv build --all-packages
@@ -68,104 +31,119 @@ uvx --from dist/kitsune_browser_mcp-<version>-py3-none-any.whl \
     --with dist/kitsune_browser-<version>-py3-none-any.whl kitsune
 ```
 
+### Chrome build (proof of concept)
+
+An experimental Chrome MV3 build connects to the bridge, reads tabs, and takes screenshots. Request
+interception and Firefox-only APIs are not supported yet, and
+[navigation domains](security.md#navigation-domains) can only refuse explicit navigations (not
+cancel in-flight loads).
+
+```bash
+uv run python scripts/build_extension.py chrome   # load build/extension-chrome unpacked
+```
+
+**Connecting:**
+
+1. Copy the unpacked extension's ID from `chrome://extensions`.
+2. Add it to `KITSUNE_CHROME_EXTENSION_IDS` (comma-separated; [Configuration](configuration.md)) in your MCP client environment so the bridge accepts its origin.
+3. Run `kitsune-bridge stop` so the next bridge picks up the setting.
+
+**Known Chrome behavior differences:**
+
+- **Single active extension:** The bridge serves one extension connection at a time—the newest connection replaces the previous one, and the displaced extension stays disconnected until reloaded or restarted (even if Chrome restarts the MV3 service worker).
+- **Background screenshots:** Chrome's `tabs.captureVisibleTab` only captures the active tab in a window (unlike Firefox's `tabs.captureTab`). Capturing a hidden tab fails safely with `background_tab` (`retryable: false`, `state.windowId`) without switching your view or waking discarded tabs. For an agent tab, detach it into its own window first (`browser_detach_tab` / `tab.detach()`); for a user tab, the user must bring it into view.
+- **Capture throttling & scaling:** Chrome allows at most two captures per second (spaced 600 ms apart—a 6-viewport full-page capture takes ~3 s) and captures at display pixel ratio (higher `scale` values upscale rather than re-render).
+
 ## Tests
+
+Run the Python unit tests and Node content-script harnesses:
 
 ```bash
 uv run python -m unittest discover -s tests -q
 for test in tests/*.cjs; do node "$test"; done
 ```
 
-Python tests cover the MCP tool surface, snapshots, waits and the bridge; the Node harnesses
-cover content-script behavior. For an end-to-end check, follow [Try it](try-it.md) with the
-extension loaded. Bug reports should include the browser version, `browser_status`'s `build`,
-the tool calls and expected versus actual behavior, on a minimal page with secrets redacted.
+For a quick manual end-to-end check, follow [Try it](try-it.md) with the extension loaded. When
+filing bug reports, include your browser version, `browser_status`'s `build`, the tool calls, and
+expected vs. actual behavior on a minimal page with secrets redacted.
 
 ### Tool definition budgets
 
-Tool definitions are resent with every model request, so their size is tracked.
-`uv run python scripts/tool_schema_size.py` reports each tool's compact JSON size, for the legacy
-core tools and for the default code-first surface; a test fails until `--update` records changes in
-`tests/tool_schema_sizes.json` and `tests/tool_schema_sizes_code_first.json`, and when totals or the
-server instructions exceed the budgets in that script. Raise a budget only deliberately. On the
-code-first surface, `browser_run_python`'s description is a signature sheet (#691): a caveat goes in
-the method's docstring (`help(tab.x)`) and, when the runtime can detect the mistake, in the error
-it raises, rather than in the description.
+Because tool schemas are sent on every turn, their byte sizes are tracked in CI:
 
-Conventions the tests enforce:
+- Run `uv run python scripts/tool_schema_size.py` to inspect compact JSON sizes for both the default code-first and legacy surfaces.
+- Update snapshots intentionally with `--update` (writes `tests/tool_schema_sizes.json` and `tests/tool_schema_sizes_code_first.json`). Raise budgets only deliberately.
+- Keep `browser_run_python`'s description as a terse signature sheet: put method caveats in docstrings (`help(tab.x)`) and detectable-mistake guidance in raised errors.
 
-- The `core` tools are Playwright MCP's, published verbatim from
-  `src/kitsune/playwright_tools.json` (`tests/test_playwright_tools.py`).
-- Kitsune-owned schemas omit pydantic `title`s and publish optional parameters as plain types
-  without `null`/`""` defaults; calls are still validated by pydantic
-  (`tests/test_tool_schema_titles.py`, `tests/test_tool_schema_optionals.py`).
-- Parameters are documented in the schema (`Annotated[..., Field(description=...)]`), not in
-  `Args:` blocks. A tool's first paragraph says what it does; the shared action contract (`ref`,
-  `element`, `wait`, `expect`, `confirm_token`, `first`) is documented once on `browser_check`
-  (`tests/test_tool_first_paragraph.py`).
+**Schema conventions enforced by tests:**
+
+- `core` tools mirror Playwright MCP verbatim from `src/kitsune/playwright_tools.json` (`tests/test_playwright_tools.py`).
+- Kitsune-owned schemas strip Pydantic `title`s and publish optional fields as plain types without `null`/`""` defaults (`tests/test_tool_schema_titles.py`, `tests/test_tool_schema_optionals.py`).
+- Parameters are documented via `Annotated[..., Field(description=...)]`, not docstring `Args:` blocks. Each tool's first paragraph explains what it does; shared action parameters (`ref`, `element`, `wait`, `expect`, `confirm_token`, `first`) are documented once on `browser_check` (`tests/test_tool_first_paragraph.py`).
 
 ### Real-browser suites
 
-`tests/test_real_browser*.py` run against a real Firefox, Zen or LibreWolf and are skipped unless
-`KITSUNE_E2E_BROWSER` names the binary:
+`tests/test_real_browser*.py` run against a real Firefox, Zen, or LibreWolf binary and are skipped
+unless `KITSUNE_E2E_BROWSER` is set:
 
 ```bash
 KITSUNE_E2E_BROWSER=/Applications/Zen.app/Contents/MacOS/zen \
   uv run python -m unittest discover -s tests -p 'test_real_browser*.py' -v
 ```
 
-Use `-p <file>` to run one suite. Each class starts a headless browser on a temporary profile with
-its own bridge and fixture site on spare ports; your profiles and bridge are untouched. See
-`tests/real_browser_harness.py` for adding a suite.
+Each test class launches a headless browser on a temporary profile with its own bridge and local
+fixture server on spare ports—your normal profiles and bridge are untouched. See
+`tests/real_browser_harness.py` when adding new suites.
 
-Set `KITSUNE_E2E_ARTIFACTS=/some/dir` to keep evidence from failures: each failing test writes a
-directory with a `timeline.jsonl` (bridge requests, fixture requests and navigation events on one
-clock), tails of `browser.log` and `bridge.log` (tokens redacted), `resources.json` and
-`summary.json`.
+Set `KITSUNE_E2E_ARTIFACTS=/some/dir` to capture failure diagnostics: each failed test writes
+`timeline.jsonl` (synchronized bridge, fixture, and navigation events), redacted `browser.log` and
+`bridge.log` tails, `resources.json`, and `summary.json`.
 
 ### Sign-in demo
 
-`uv run python scripts/sign_in_demo.py` serves a local shop on `http://127.0.0.1:8717` to try a
-[terminal sign-in](api-reference.md#terminal-sign-in) on: a form that comes back with an error
-after a wrong password, a single-page sign-in (ID, password, code) with framework-style fields,
-the same with the code typed a digit a box, a page that asks for a verification code alone, and a
-page that takes only trusted input. It prints its account when it starts and shows it on no
-page. Ask an agent to open `/account` and tell you the last order, then type the account into
-`kitsune login <code>`. `tests/test_real_browser_sign_in_demo.py` runs that against the same pages.
+Run `uv run python scripts/sign_in_demo.py` to start a local test shop at `http://127.0.0.1:8717`
+for testing [terminal sign-in](api-reference.md#terminal-sign-in) across error-returning forms,
+single-page framework forms, per-digit OTP boxes, standalone verification pages, and
+trusted-input-only forms.
 
-## Website
+The script prints its test credentials to stdout (never on any page). Ask your agent to open
+`/account` and report the last order, then enter the credentials through `kitsune login <code>`
+(automated by `tests/test_real_browser_sign_in_demo.py`).
+
+## Website and docs
 
 GitHub Pages serves the landing page (`landing/`) at
 [junyeong-nero.github.io/kitsune](https://junyeong-nero.github.io/kitsune/) and these docs under
-`/docs/`. A push to `main` that touches either deploys both (`.github/workflows/docs.yml`).
+`/docs/`. Pushing to `main` deploys both (`.github/workflows/docs.yml`).
 
 ```bash
-uv run --group docs mkdocs serve                        # docs only, live reload
-uv run --only-group docs python scripts/build_site.py   # landing + docs + redirects in _site/
-python -m http.server -d _site
+uv run --group docs mkdocs serve                        # preview docs with live reload
+uv run --only-group docs python scripts/build_site.py   # build landing + docs + redirects into _site/
+python -m http.server -d _site                          # preview complete site
 ```
 
-The docs used to live at the site root, so `build_site.py` writes a redirect page at each old
-path. The landing page's copy follows README.md; update both together.
+`build_site.py` generates redirect pages at legacy root doc paths. Keep `landing/` copy in sync
+with `README.md`.
 
 ## Releasing
 
 See [Releasing](https://github.com/junyeong-nero/kitsune/blob/main/docs/releasing.md).
 
-## Layout
+## Repository layout
 
-```
-extension/          WebExtension (manifest v2, Gecko)
-packages/kitsune-browser-mcp/  The MCP server's PyPI package: pins kitsune-browser[mcp], adds the commands
-src/kitsune/        The kitsune-browser package
-  server.py         MCP server: registers the tools and publishes the default or legacy list
-  tools.py          Kitsune's own agent tools; playwright_tools.py has the core group
-  browser.py        Python API (kitsune.connect, Browser, Tab); errors.py has its exceptions
-  bridge_client.py  Bridge requests and connection errors; starts the bridge on demand
-  bridge.py         Bridge daemon (HTTP API + WebSocket)
-  setup.py          `kitsune setup`: client registration and the agent skill (skill/SKILL.md)
-  workflows/        Named workflows for browser_workflow
-docs/               Documentation site (mkdocs.yml), served under /docs/
-landing/            Landing page at the site root; scripts/build_site.py builds both
+```text
+extension/                     WebExtension (Manifest V2, Gecko)
+packages/kitsune-browser-mcp/  PyPI MCP server package (pins kitsune-browser[mcp], adds CLI commands)
+src/kitsune/                   Core kitsune-browser package
+  server.py                    MCP server: registers tools and serves default or legacy surface
+  tools.py                     Kitsune's own MCP tools (playwright_tools.py holds the core group)
+  browser.py                   Python API (kitsune.connect, Browser, Tab); errors.py has exceptions
+  bridge_client.py             Bridge HTTP client, connection errors, and on-demand daemon startup
+  bridge.py                    Local bridge daemon (HTTP API + WebSocket)
+  setup.py                     `kitsune setup`: client registration and agent skill (skill/SKILL.md)
+  workflows/                   Named workflows for browser_workflow
+docs/                          MkDocs Material documentation site (mkdocs.yml), served at /docs/
+landing/                       Landing page at site root; scripts/build_site.py builds both
 ```
 
 ## Credits
