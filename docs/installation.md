@@ -1,25 +1,28 @@
 # Installation
 
-You'll need Firefox 142+, Zen 1.23+ or LibreWolf on macOS, Linux or [Windows](windows.md)
-(other Firefox-based browsers: [Supported browsers](browsers.md)).
-Setup recognizes Claude Code, Codex CLI, Pi, Cursor, OpenCode and Claude Desktop (macOS or Windows).
+Kitsune works with **Firefox 142+**, **Zen 1.23+**, and **LibreWolf** on macOS, Linux, and
+[Windows](windows.md) (see [Supported browsers](browsers.md) for other Gecko-based browsers).
+
+`kitsune-browser-mcp setup` auto-detects **Claude Code**, **Codex CLI**, **Pi**, **Cursor**,
+**OpenCode**, and **Claude Desktop** (macOS/Windows).
 
 <a id="2-install-the-browser-extension"></a>
 
 ## 1. Install the browser extension
 
-[Open the latest release](https://github.com/junyeong-nero/kitsune/releases/latest){ .md-button .md-button--primary }
+[Download latest release](https://github.com/junyeong-nero/kitsune/releases/latest){ .md-button .md-button--primary }
 
-1. Download **`kitsune-<version>.xpi`** from the release's Assets list.
-2. In Firefox, Zen or LibreWolf, type `about:addons` in the address bar and press Enter.
-3. Click the **gear icon**, then **Install Add-on From File…**, and pick the `.xpi` file.
-4. Click **Add** when the browser asks.
-5. Pin Kitsune to the toolbar: click the **Extensions** (puzzle) button, then the gear next to
-   Kitsune, then **Pin to Toolbar**. Tab handoff requests and tool approvals show up in its popup.
+1. Download **`kitsune-<version>.xpi`** from the release's **Assets** list.
+2. Open `about:addons` in Firefox, Zen, or LibreWolf.
+3. Click the **gear icon** → **Install Add-on From File…**, then choose the `.xpi` file.
+4. Click **Add** when prompted.
+5. **Pin Kitsune to the toolbar:** click the **Extensions** (puzzle) button → gear next to
+   Kitsune → **Pin to Toolbar**. Tab handoff requests and approval cards appear in this popup.
 
-The signed extension updates itself. If you [pin the server](#pinning-a-version), use the XPI
-from the same release. To let your agent run its own JavaScript in pages, use the
-[developer build](#developer-build) instead.
+!!! note "Updates & developer build"
+    The signed extension updates itself automatically. If you [pin the server](#pinning-a-version),
+    install the `.xpi` from the matching release. Need your agent to run custom JavaScript in pages?
+    Use the [developer build](#developer-build) instead.
 
 <a id="1-install-uv"></a>
 <a id="1-register-the-mcp-server"></a>
@@ -27,91 +30,90 @@ from the same release. To let your agent run its own JavaScript in pages, use th
 
 ## 2. Register the MCP server
 
-Close the clients you want to configure, then run:
+Close any MCP clients you want to configure, then run:
 
 <pre><code><a href="https://docs.astral.sh/uv/getting-started/installation/" title="Install uv (includes uvx)">uvx</a> kitsune-browser-mcp@latest setup</code></pre>
 
-If `uvx` isn't on your PATH, the link above takes you to the uv installer.
-Press **Enter** to use the detected clients, or change the selection with **↑/↓** and **Space** first.
-Reopen the clients you selected, or run `/reload` in Pi.
+*(If `uvx` isn't on your `PATH`, click the `uvx` link above to install `uv`.)*
 
-??? info "Setup flags and config changes"
+Use **↑/↓** and **Space** to adjust the detected clients, then press **Enter** to save. Reopen
+the clients you selected (or run `/reload` in Pi).
 
-    - `--list` shows each supported client, its detection status, its config path and its
-      [skill](#agent-skill). It doesn't write anything.
-    - `--auto` registers only detected clients, without a prompt. It also removes Kitsune's
-      [skill](#agent-skill) where no detected client reads it.
+??? info "Setup flags and config behavior"
+    - `--list` prints each supported client, detection status, config path, and
+      [skill](#agent-skill) status without writing any files.
+    - `--auto` configures all detected clients non-interactively and removes Kitsune's
+      [skill](#agent-skill) where no detected client uses it.
 
-    Setup edits the `kitsune` entry in each selected client's user config. It switches standard PyPI
-    commands, including version pins, to `@latest` and keeps settings such as `env`. Unchecked clients'
-    configs aren't changed. For a checkout, a `[macos]` extra, or JSON with comments or trailing commas,
-    use [manual registration](#manual-registration).
+    Setup updates the `kitsune` entry in each selected client's user config. Standard PyPI
+    commands (including version pins) are updated to `@latest` while preserving settings like
+    `env`. Unselected clients are left untouched. For a local checkout, the `[macos]` extra, or
+    JSON files with comments/trailing commas, use [manual registration](#manual-registration).
 
 ### Agent skill
 
-Setup also installs the `kitsune-browser` agent skill for the selected clients it registers that
-read skills. It is a short guide to browsing with `browser_run_python`. The client lists only its
-name and description, and the agent reads the rest when a browser task starts.
+Setup also installs the `kitsune-browser` agent skill for selected clients that support skills.
+It provides a concise guide to browsing with `browser_run_python`. Clients load only its name and
+description upfront and read the full guide when a browser task begins.
 
-| Client | Skill file |
+| Client | Skill path |
 | --- | --- |
-| Claude Code | `~/.claude/skills/kitsune-browser/SKILL.md` (`$CLAUDE_CONFIG_DIR/skills/...` when set) |
-| Codex CLI, Pi, Cursor, OpenCode | `~/.agents/skills/kitsune-browser/SKILL.md`, one copy they share |
+| Claude Code | `~/.claude/skills/kitsune-browser/SKILL.md` (or `$CLAUDE_CONFIG_DIR/skills/...`) |
+| Codex CLI, Pi, Cursor, OpenCode | `~/.agents/skills/kitsune-browser/SKILL.md` (shared copy) |
 
-Claude Desktop gets no skill. The skill records the version that wrote it. Setup rewrites a skill
-that differs from its own, and removes the skill when no checked client reads it. A `kitsune-browser` skill that
-setup didn't write is left unchanged, and setup reports it.
+Claude Desktop does not use skills. Each installed skill records the version that wrote it:
+rerunning setup updates outdated copies and removes the skill if no selected client reads it.
+A custom `kitsune-browser` skill without setup's version stamp is left untouched and reported.
 
 <a id="4-check-that-it-works"></a>
 
-## Check that it works
+## 3. Check that it works
 
-Keep the browser open and ask your agent: **"List my open browser tabs."** The Kitsune toolbar
-popup should say **Connected**. Once you see your tabs, [try a first task](try-it.md).
+Keep your browser open and ask your agent:
 
-??? question "It doesn't work"
+> List my open browser tabs.
 
-    Check the bridge from a terminal:
+The Kitsune toolbar popup should show **Connected**. Once your tabs appear, head to
+[Try it](try-it.md).
+
+??? question "Not working? Quick check"
+    Run this from a terminal to inspect the bridge:
 
     ```bash
     uvx --from kitsune-browser-mcp kitsune-bridge status
     ```
 
-    - `"status": "stopped"`: check the [MCP registration](#2-register-the-mcp-server) and restart the agent.
-    - `"extension_connected": false`: make sure the extension is enabled in `about:addons` and the browser is open.
-    - `"extension_connected": true`: the setup works. If a tool call fails, its error's `hint` says what to fix.
+    - `"status": "stopped"` — verify your [MCP registration](#2-register-the-mcp-server) and restart the client.
+    - `"extension_connected": false` — confirm Kitsune is enabled in `about:addons` and the browser is open.
+    - `"extension_connected": true` — the connection works; check the tool error's `hint` for next steps.
 
-    More in [Troubleshooting](troubleshooting.md#setup-and-installation).
+    See [Troubleshooting](troubleshooting.md#setup-and-installation) for more fixes.
 
 ## More setup options
 
 ### Manual registration
 
-If you prefer to configure a client yourself, register the **server** command without `setup`.
-For the [agent skill](#agent-skill), copy
+To configure a client yourself, register the **server** command below (without `setup`).
+To install the [agent skill](#agent-skill) manually, copy
 [`src/kitsune/skill/SKILL.md`](https://github.com/junyeong-nero/kitsune/blob/main/src/kitsune/skill/SKILL.md)
-to `<skills directory>/kitsune-browser/SKILL.md`; setup leaves a copy without its version stamp unchanged.
+to `<skills directory>/kitsune-browser/SKILL.md`.
 
 === "Claude Code"
-
-    Run once:
 
     ```bash
     claude mcp add --scope user kitsune -- uvx kitsune-browser-mcp@latest
     ```
 
-    Then start a new Claude Code session. To set an environment variable, add `-e` before the
-    `--`, for example `-e KITSUNE_SCRIPTING=0`.
+    Start a new Claude Code session. Pass environment variables with `-e` before `--`
+    (for example, `-e KITSUNE_SCRIPTING=0`).
 
 === "Codex CLI"
-
-    Run once:
 
     ```bash
     codex mcp add kitsune -- uvx kitsune-browser-mcp@latest
     ```
 
-    Then start a new Codex session. Or add it to `~/.codex/config.toml` yourself:
+    Start a new Codex session, or add the entry directly to `~/.codex/config.toml`:
 
     ```toml
     [mcp_servers.kitsune]
@@ -124,19 +126,17 @@ to `<skills directory>/kitsune-browser/SKILL.md`; setup leaves a copy without it
 
 === "Pi"
 
-    Run once:
-
     ```bash
     pi mcp add kitsune -- uvx kitsune-browser-mcp@latest
     ```
 
-    This writes `~/.pi/agent/mcp.json` (`--local` writes `.pi/mcp.json`). In a running session,
-    type `/reload`.
+    This writes `~/.pi/agent/mcp.json` (pass `--local` for `.pi/mcp.json`). In an active session,
+    run `/reload`.
 
 === "Claude Desktop"
 
-    Add this to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or
-    `%APPDATA%\Claude\claude_desktop_config.json` (Windows), merging it with any `mcpServers` already there:
+    Merge into `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or
+    `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
 
     ```json
     {
@@ -149,13 +149,13 @@ to `<skills directory>/kitsune-browser/SKILL.md`; setup leaves a copy without it
     }
     ```
 
-    Quit and reopen Claude Desktop. If it can't find `uvx`, replace `"uvx"` with the full path
-    that `which uvx` prints: apps started from the Dock don't see your shell's `PATH`. Add
-    `"env": {...}` next to `args` for environment variables.
+    Quit and reopen Claude Desktop. If it cannot find `uvx`, replace `"uvx"` with the full path
+    from `which uvx` (GUI apps launched from the Dock do not inherit your shell `PATH`). Add an
+    `"env": {...}` block next to `args` for environment variables.
 
 === "Cursor"
 
-    Add this to `~/.cursor/mcp.json`, merging it with any `mcpServers` already there:
+    Merge into `~/.cursor/mcp.json`:
 
     ```json
     {
@@ -168,12 +168,12 @@ to `<skills directory>/kitsune-browser/SKILL.md`; setup leaves a copy without it
     }
     ```
 
-    Restart Cursor. If it can't find `uvx`, replace `"uvx"` with the full path that `which uvx`
-    prints. Add `"env": {...}` next to `args` for environment variables.
+    Restart Cursor. If it cannot find `uvx`, use the full path from `which uvx`. Add `"env": {...}`
+    next to `args` for environment variables.
 
 === "OpenCode"
 
-    Merge this into `~/.config/opencode/opencode.json` (or `opencode.jsonc`), or a project's `opencode.json`:
+    Merge into `~/.config/opencode/opencode.json` (or `opencode.jsonc`), or a project's `opencode.json`:
 
     ```json
     {
@@ -188,36 +188,39 @@ to `<skills directory>/kitsune-browser/SKILL.md`; setup leaves a copy without it
     }
     ```
 
-    Then restart OpenCode.
+    Restart OpenCode.
 
-Using more than one client? They share one bridge, so register them all with the same source and
-version ([compatibility](#extension-and-server-compatibility)).
+!!! tip "Multiple MCP clients"
+    All clients share one local bridge. Register them with the same package source and version
+    (see [Extension and server compatibility](#extension-and-server-compatibility)).
 
 ### Developer build
 
-Only needed if your agent should run its own JavaScript in pages (`browser_evaluate`, JavaScript
-batch conditions), which Mozilla's policy keeps out of the signed build.
+Only needed if you want agents to run custom JavaScript inside pages (`browser_evaluate` and JS
+batch conditions). Mozilla's add-on policy prohibits arbitrary code execution in signed builds.
 
 | | Signed (`kitsune-<version>.xpi`) | Developer (`kitsune-extension-dev-<version>.zip`) |
-|---|---|---|
-| Install | Once; updates itself | Temporary; load it again after every browser restart |
-| Agent JavaScript | No | Yes |
+| --- | --- | --- |
+| Install | Permanent; auto-updates | Temporary; reload after every browser restart |
+| Agent JavaScript | Disabled | Enabled |
 
-1. Download and unzip `kitsune-extension-dev-<version>.zip` (or use `extension/` from a checkout).
-2. Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and pick its
+1. Download and unzip `kitsune-extension-dev-<version>.zip` (or use `extension/` from a git checkout).
+2. Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…**, and pick
    `manifest.json`.
 
-Both builds share an add-on ID; a loaded developer build replaces the signed one until restart.
-`browser_status` reports which one is connected as `extension_build` (`signed` or `dev`).
+Both builds share an add-on ID, so loading the developer build temporarily replaces the signed one
+until you restart the browser. `browser_status` shows the active build under `extension_build`
+(`signed` or `dev`).
 
 ### Pinning a version
+
+Pin a specific PyPI release:
 
 ```bash
 claude mcp add --scope user kitsune -- uvx --from kitsune-browser-mcp==0.9.1 kitsune
 ```
 
-For an unreleased commit, tag or branch, use the Git source and get the extension from the same
-ref:
+Or run an unreleased commit, tag, or branch (pair it with the extension from the same ref):
 
 ```bash
 claude mcp add --scope user kitsune -- uvx --from "git+https://github.com/junyeong-nero/kitsune.git@<ref>#subdirectory=packages/kitsune-browser-mcp" kitsune
@@ -225,48 +228,40 @@ claude mcp add --scope user kitsune -- uvx --from "git+https://github.com/junyeo
 
 ### Upgrading
 
-**Server.** `uvx kitsune-browser-mcp@latest` checks for a new release each time the server starts.
-Restart the client to update. If an older config keeps launching a cached version, rerun setup.
-To keep a version pin, edit it manually instead. In a checkout: `git pull && uv sync`.
-
-**Skill.** The [agent skill](#agent-skill) does not update with the server. Rerun setup after an
-upgrade; `setup --list` shows a skill whose version differs from setup's.
-
-**Bridge.** The MCP server restarts a bridge whose `build` differs from its own, briefly
-interrupting other clients; `KITSUNE_NO_BRIDGE_RESTART=1` opts out. Manage it manually with
-`kitsune-bridge status` / `stop` (from the same source as your clients).
-
-**Extension.** The signed build updates itself; install a new XPI to update right away. Reload
-the developer build in `about:debugging`. A bridge restart does not reload extension code; reload
-existing tabs if their content scripts are outdated.
+- **Server:** `uvx kitsune-browser-mcp@latest` checks for updates on startup—restart your client to upgrade. If an older config keeps launching a cached version, rerun `setup` (edit manually if you want to keep a version pin). From a checkout: `git pull && uv sync`.
+- **Agent skill:** The [agent skill](#agent-skill) does not update automatically with the server. Rerun `setup` after upgrading (`setup --list` flags outdated skills).
+- **Bridge:** When an MCP server sees a running bridge from a different `build`, it restarts the bridge automatically (briefly interrupting other clients). Set `KITSUNE_NO_BRIDGE_RESTART=1` to opt out, or manage it directly with `kitsune-bridge status` / `stop`.
+- **Extension:** The signed build auto-updates, or you can install a new `.xpi` immediately. Reload the developer build in `about:debugging`. A bridge restart does not reload content scripts—refresh open tabs if needed.
 
 #### Idle shutdown (opt-in)
 
-Set `KITSUNE_BRIDGE_IDLE_TIMEOUT` (seconds) in the MCP server environment, or run
-`kitsune-bridge start --idle-timeout SECONDS`, to stop the bridge after inactivity. Each HTTP call
-counts as activity; the timer pauses while a request, extension command or `browser_keep_alive`
-loop is running. The next tool call starts a fresh bridge. The first server to start the bridge
-decides the timeout.
+To automatically stop the bridge daemon after inactivity, set `KITSUNE_BRIDGE_IDLE_TIMEOUT`
+(in seconds) in your MCP server environment, or run `kitsune-bridge start --idle-timeout SECONDS`.
+
+- Every HTTP call resets the timer.
+- The timer pauses while a request, extension command, or `browser_keep_alive` loop is active.
+- The next tool call transparently starts a new bridge.
+- Whichever MCP server starts the bridge first determines the timeout.
 
 ### Automatic extension updates
 
 The signed build checks
-`https://github.com/junyeong-nero/kitsune/releases/latest/download/updates.json` about once a day
-(about:addons → gear → **Check for Updates** to check now). The extension can then be newer than a
-cached server; `browser_status` shows `extension_version` differing from `bridge_version` until you
-refresh the server. If you pin an old server, turn off automatic updates for Kitsune.
+`https://github.com/junyeong-nero/kitsune/releases/latest/download/updates.json` roughly once a day
+(or check manually via `about:addons` → gear → **Check for Updates**).
+
+If the extension updates ahead of a cached server, `browser_status` will show `extension_version`
+differing from `bridge_version` until you restart the server. If you pin an older server version,
+disable automatic updates for Kitsune in `about:addons`.
 
 ### Extension and server compatibility
 
-- Install the server and extension from the same release or ref; they are tested only together.
-- Use one install source for all clients. A checkout's `build` hashes its `extension/` files and
-  differs from a `uvx` install of the same commit, so mixed clients keep replacing the bridge.
-  To mix sources anyway, set `KITSUNE_NO_BRIDGE_RESTART=1` and manage the bridge yourself.
+- **Match releases:** Always install the extension and server from the same release or git ref.
+- **Use one install source across clients:** A local checkout hashes its `extension/` directory into its `build` ID, which differs from a `uvx` install of the same commit. Mixing sources causes clients to repeatedly restart the bridge. If you intentionally mix sources, set `KITSUNE_NO_BRIDGE_RESTART=1` and manage the bridge manually.
 
 ### Trusted clicks on macOS
 
-For `browser_trusted_click` on macOS, use `kitsune-browser-mcp[macos]` or install `cliclick`
-([Trusted clicks](troubleshooting.md#trusted-clicks)).
+For `browser_trusted_click` on macOS, install the `kitsune-browser-mcp[macos]` extra or
+`brew install cliclick`. See [Trusted clicks](troubleshooting.md#trusted-clicks).
 
 ### Running from a checkout
 

@@ -1,166 +1,153 @@
 # Your tabs and approvals
 
-Every tool is available to every agent. These checks decide what it may do:
+Every tool is reachable by every agent, and the controls below decide what an agent is allowed to do:
 
-| Check | Covers | Set in | Default |
+| Control | What it covers | Configured in | Default |
 | --- | --- | --- | --- |
-| [Pause](#pause) | Every agent command, reads included | Toolbar popup | Off |
-| [Protected tabs](#protecting-your-tabs) | Writes to your and other clients' tabs | `KITSUNE_USER_TABS`; per tab, a handoff | Read-only |
-| [Tool approvals](#tools-that-need-your-approval) | Checked tools, also inside Python scripts and batches | Extension options | Cookies, storage, clipboard, sessions, history |
-| [Ask-before-act](#ask-before-act) | Submits, payment pages, JavaScript, cookie access | `browser_set_policy(ask=True)` or `KITSUNE_ASK_BEFORE_ACT=1` | Off |
+| [Pause](#pause) | All agent commands, including reads | Toolbar popup | Off |
+| [Protected tabs](#protecting-your-tabs) | Writes to your tabs and other clients' tabs | `KITSUNE_USER_TABS`, or per-tab handoff | Read-only |
+| [Tool approvals](#tools-that-need-your-approval) | Checked tools (including inside scripts and batches) | Extension options | Cookies, storage, clipboard, sessions, history |
+| [Ask-before-act](#ask-before-act) | Submits, payment pages, JS execution, cookie access | `browser_set_policy(ask=True)` or `KITSUNE_ASK_BEFORE_ACT=1` | Off |
 | History permission | History and bookmark lookups | Extension options | Not granted |
-| [Navigation domains](security.md#navigation-domains) | Sites agent tabs load | Extension options (denied sites); `KITSUNE_ALLOWED_DOMAINS`, `KITSUNE_DENIED_DOMAINS` | All sites |
-| `browser_set_policy` | URL allow/deny lists, read-only mode | The tool or bridge API | No limits |
-| `KITSUNE_SCRIPTING=0` | Removes `browser_run_python` | MCP server environment | Python on |
+| [Navigation domains](security.md#navigation-domains) | Sites agent tabs may load | Extension options (denied sites); `KITSUNE_ALLOWED_DOMAINS`, `KITSUNE_DENIED_DOMAINS` | All sites |
+| `browser_set_policy` | URL allow/deny lists, read-only mode | Tool or bridge API | No limits |
+| `KITSUNE_SCRIPTING=0` | Disables `browser_run_python` | MCP server environment | Python on |
 
-None of these is a sandbox: `browser_run_python` runs local Python with your access, and any
-local program with the bridge token reaches the bridge directly. See [Security](security.md).
+!!! warning "Controls are guardrails, not a sandbox"
+    `browser_run_python` runs local Python with your user permissions, and any local process with
+    the bridge token can call the bridge API directly. See [Security](security.md).
 
 ## Pause
 
-**Pause agents** in the toolbar popup stops every agent, in every client, until you turn it off.
+Toggle **Pause agents** in the toolbar popup to immediately halt every agent across all MCP clients
+until you turn it back off.
 
-- Every command is refused with `paused_by_user`: reads, writes, new tabs, scripts, batches and
-  real mouse or keyboard input. The agent is told to tell you and wait, not to retry or work
-  around it. A script that is running stops at its next browser call, and what it already did
-  stays done; a new script does not start, so its local Python does not run either. Only in the
-  seconds after a bridge restart, before the extension has connected again, a script can start;
-  its browser calls are refused all the same.
-- The toolbar button shows `||` and the title **Kitsune (paused)**. With requests waiting for you
-  it keeps their count, on an amber badge. The [Chrome build](development.md#chrome-build-proof-of-concept)
-  shows neither.
-- Only the switch resumes. No tool, bridge route or `browser_set_policy` field changes it, and it
-  stays on across an extension reload and a browser restart.
-- The popup keeps working: **Close agent tabs**, approvals, handoffs and **Take back**. A request
-  that was waiting for you stays, and what you approve while paused is still refused until you
-  resume. A handoff the agent would approve itself with its `confirm_token` waits too. Idle agent
-  tabs are still closed.
-- `kitsune login <code>` is refused too, before you type anything; the code is not used up.
-- A command that was already running finishes. `browser_status` answers, with `paused: true`.
+**What Pause stops:**
 
-It stops Kitsune's commands, not what an agent already set up: timers a page's own scripts run,
-request intercepts, dialog policies and keep-alive pings started before the pause go on. The pause
-belongs to this browser profile; another browser with Kitsune that connects to the bridge is not
-paused.
+- **All commands**—reads, writes, new tabs, scripts, batches, and trusted OS input—are refused with `paused_by_user`. Agents are instructed to inform you and wait rather than retry.
+- **Running scripts** stop at their next browser call (earlier actions remain applied). New scripts do not start at all, so their local Python never executes. *(During the brief window after a bridge restart before the extension reconnects, a script may start, but its browser calls are still refused.)*
+- **Terminal sign-in (`kitsune login <code>`)** is refused before you enter credentials, without consuming the code.
+
+**What keeps working:**
+
+- Only toggling the switch in the popup resumes agents—no tool, bridge route, or `browser_set_policy` call can unpause it, and the paused state persists across extension reloads and browser restarts.
+- The toolbar icon displays `||` with title **Kitsune (paused)** (or an amber badge count if approval cards are waiting). *(Not shown in the [Chrome build](development.md#chrome-build-proof-of-concept).)*
+- Popup controls (**Close agent tabs**, approvals, handoffs, **Take back**) and `browser_status` (reporting `paused: true`) continue working. Pending approvals stay queued, and anything approved while paused stays refused until you resume.
+- In-flight commands finish, idle agent tab cleanup still runs, and anything already active inside a page (page timers, request intercepts, dialog policies, keep-alive pings) continues.
+- Pause is scoped to the current browser profile.
 
 ## Protecting your tabs
 
-The agent can read every tab, but writes, scrolling, hovering, focusing, navigation, reload and
-close on your tabs (and other clients') fail at once with `user_tab_read_only`. The agent should
-open its own tab (`browser.new_tab(url)` in a script on the default tool list, `browser_tabs
-action=new` on the legacy one) instead, or ask for yours:
+Agents can read any tab, but writes, scrolling, hovering, focusing, navigation, reload, and close
+on your tabs (or another MCP client's tabs) fail immediately with `user_tab_read_only`.
 
-- `browser_tabs action=request` with a `tab_id` (or, on the legacy list, an `index`) and a `reason` asks for a
-  [handoff](api-reference.md#requesting-and-returning-a-tab). You answer in the toolbar popup
-  or, with elicitation, the client's prompt (up to 30 s); the first answer counts.
-- An approved tab is the agent's until you press **Take back** or its session ends. It allows
-  DOM actions, not your real mouse or keyboard, and does not switch your view.
+Instead, agents either open their own background tab (`browser.new_tab(url)` in a script, or
+`browser_tabs action=new` on the legacy list) or request a handoff of yours:
+
+1. The agent calls `browser_tabs action=request` with a `tab_id` (or `index` on the legacy list) and a `reason` ([details](api-reference.md#requesting-and-returning-a-tab)).
+2. You approve or decline in the toolbar popup—or in your client's prompt when elicitation is supported (30-second timeout; first answer wins).
+3. An approved tab belongs to that agent until you click **Take back** or its session ends. Handoff grants DOM actions only (never your real mouse or keyboard) and does not switch your active tab.
 
 ![Claude Code asks for the user's Wikipedia tab after researching in background tabs; the user approves in Kitsune's toolbar popup, the agent jumps the tab to the right section, and the user takes the tab back and closes the agent's tabs from the popup](https://raw.githubusercontent.com/junyeong-nero/kitsune/main/assets/demo-handoff.gif)
 
-<sub>A real screen recording, sped up while the agent thinks (<a href="https://github.com/user-attachments/assets/532e8a65-2801-4a4c-89b4-2ec8cec7322b">full 45-second video</a>).</sub>
+<sub>Real screen recording, sped up while the agent thinks (<a href="https://github.com/user-attachments/assets/532e8a65-2801-4a4c-89b4-2ec8cec7322b">watch the full 45-second video</a>).</sub>
 
-Reads don't move your view. Reads that scroll (`find load_more`, element or full-page screenshots)
-run on a protected tab only while it is not shown, and restore its scroll position. On the
-agent's own tabs, your input pauses writes with a retryable `user_active`.
-
-`KITSUNE_USER_TABS=writable` lets the client write your tabs without asking (`user_active` and
-ask-before-act still apply); any value other than `read-only`/`writable` stops startup. The
-Python API takes `kitsune.connect(user_tabs="writable")` instead. See
-[Tab permissions](api-reference.md#tab-permissions).
+- **Non-intrusive reads:** Reads never switch your view. Reads that require scrolling (`find load_more`, element/full-page screenshots) only run on a protected tab while it is hidden, and restore its scroll position afterward.
+- **User activity pause:** Even on an agent's own tabs, your manual input pauses agent writes with a retryable `user_active` error.
+- **Opting out:** Set `KITSUNE_USER_TABS=writable` (or `kitsune.connect(user_tabs="writable")` in the Python API) to let a client write your tabs without asking (`user_active` and ask-before-act still apply). Any value other than `read-only` or `writable` fails at startup. See [Tab permissions](api-reference.md#tab-permissions).
 
 ## Agent tab groups
 
-The tabs an agent opens, and the tabs their pages open, go into a tab group of that agent in their
-window, collapsed, so they stay out of your way. Click the group's label to see them. Grouping
-never switches your tab or focuses a window.
+In Firefox, tabs opened by an agent (and tabs opened by their pages) are automatically tucked into a
+collapsed tab group so your tab bar stays clean. Click the group label anytime to expand it;
+grouping never steals focus or switches your tab.
 
-- The first agent in a window gets an orange group named **Kitsune**. Another agent (another MCP
-  client) in that window gets one of its own, **Kitsune · claude-48213** for example (the client's
-  [owner id](api-reference.md#tab-owners), as the toolbar popup shows it), in another color.
-- A group decides nothing: a tab you drag into or out of it keeps its owner, and Kitsune leaves it
-  where you put it. A tab becomes the agent's only through a [handoff](#protecting-your-tabs) you approve.
-- Kitsune never changes your groups, and the agent's new tabs never land in one of them, also with
-  `browser.tabs.insertAfterCurrent` on. Firefox itself puts a tab in your group, and expands the
-  group, in these cases, before Kitsune moves the tab to the agent's group:
-    - a copy the agent makes of a tab in your group (`browser_duplicate_tab`);
-    - a tab a page opens from a tab of yours you handed over, or from an agent tab you dragged into
-      your group.
-- Groups stay when the agent's session ends; **Close agent tabs** in the toolbar popup closes
-  their tabs. After a browser restart, the next agent tab joins its group again if all the group's
-  tabs are still that agent's.
-- Pinned agent tabs and the tabs in a window the agent opened (`browser_create_window`) are not grouped.
+- **Naming & colors:** The first agent in a window gets an orange group named **Kitsune**. Additional MCP clients in the same window each get their own colored group labeled with their [owner ID](api-reference.md#tab-owners) (e.g., **Kitsune · claude-48213**).
+- **Groups are visual only:** Dragging a tab into or out of a group does not change its owner, and Kitsune leaves moved tabs where you put them. Only an approved [handoff](#protecting-your-tabs) transfers a tab to an agent.
+- **Persistence & cleanup:** Groups stay after a session ends; use **Close agent tabs** in the toolbar popup to clear them. After a browser restart, new agent tabs rejoin the existing group if all tabs in it still belong to that agent. Pinned agent tabs and tabs inside agent-created windows (`browser_create_window`) are not grouped.
 
-Turn it off in about:addons → Kitsune → Options (**Group agent tabs into a tab group**); groups
-that exist stay. Zen does not group agent tabs (see [Supported browsers](browsers.md#tested)), and
-neither do browsers without tab groups.
+??? note "Edge cases with your own Firefox tab groups"
+    Kitsune never modifies your tab groups, and new agent tabs never land inside them (even with
+    `browser.tabs.insertAfterCurrent` enabled). However, Firefox itself briefly places a tab into
+    your group—and expands it—before Kitsune moves it to the agent's group in two cases:
+
+    - The agent duplicates a tab inside your group (`browser_duplicate_tab`).
+    - A page opens a new tab from a handed-over tab of yours, or from an agent tab you dragged into your group.
+
+Disable grouping in `about:addons` → Kitsune → **Options** (**Group agent tabs into a tab group**);
+existing groups remain untouched. Zen does not group agent tabs (see
+[Supported browsers](browsers.md#tested)), nor do browsers without tab group support.
 
 ## When the agent needs you
 
-For a sign-in, CAPTCHA or a button that ignores synthetic clicks, results carry a `needs_user`
-hint (`sign_in`, `human_check`, `trusted_input`). When the agent cannot go on it calls
-`browser_ask_user`: answer Accept when done or Decline in the client's prompt, or in chat on
-clients without elicitation. For a sign-in or CAPTCHA, `browser_resume` waits until it is gone
-([details](api-reference.md#browser_ask_userreason-message-tab_idnone)). On the default tool list
-both are actions of `browser_recover` (`ask`, `resume`).
+### Sign-ins, CAPTCHAs, and trusted clicks
 
-For a sign-in you can also type the ID, the password and a verification code into a terminal on
-the browser's machine, for example over SSH when you are away from it: the agent passes on a code,
-and `kitsune login <code>` (`uvx kitsune-browser-mcp login <code>` without an install) shows the
-site, asks you to confirm it, and fills and submits the form. The agent never sees what you typed.
-The toolbar popup lists the request with its command, and **Decline** there ends it. This is the one write that
-reaches a tab of yours without a handoff: your `y` in the terminal allows that fill and submit, and
-nothing else. See [Terminal sign-in](api-reference.md#terminal-sign-in).
+When a page hits a login wall, CAPTCHA, or button that rejects synthetic clicks, Kitsune attaches a
+`needs_user` hint (`sign_in`, `human_check`, or `trusted_input`).
+
+- The agent calls `browser_ask_user` (`browser_recover` with `action: "ask"` on the default surface). Complete the step in your browser, then choose **Accept** or **Decline** in your client's prompt (or reply in chat if your client doesn't support elicitation).
+- For sign-ins and CAPTCHAs, `browser_resume` (`browser_recover` with `action: "resume"`) waits until the prompt clears ([details](api-reference.md#browser_ask_userreason-message-tab_idnone)).
+
+### Terminal sign-in (`kitsune login`)
+
+When you are working over SSH—or prefer not to type passwords into the browser window directly—the
+agent can issue a short login code:
+
+1. Run `kitsune login <code>` (or `uvx kitsune-browser-mcp login <code>`) in a terminal on the browser's machine.
+2. Kitsune displays the target site and asks you to confirm (`y`).
+3. Enter your ID, password, and any verification code in the terminal. Kitsune fills and submits the form directly; **the agent never sees what you typed.**
+
+The toolbar popup also displays active requests with a **Decline** button. Terminal sign-in is the
+only write that can reach one of your own tabs without a handoff: confirming `y` authorizes that
+single fill-and-submit and nothing else. See [Terminal sign-in](api-reference.md#terminal-sign-in).
 
 ## Tools that need your approval
 
-In about:addons → Kitsune → Options, check the tools that should wait for your OK. `storage` and
-`history` tools are checked by default; `browser_run_python` is not.
+In `about:addons` → Kitsune → **Options**, select which tools must pause for your approval before
+running. By default, `storage` and `history` tools require approval; `browser_run_python` does not.
 
-A checked call shows a card in the toolbar popup (and the client's prompt, with elicitation):
+When an agent invokes a checked tool, a card appears in the toolbar popup (and in your client's
+prompt when elicitation is supported):
 
-- **Allow once** runs that call.
-- **Allow for this session** allows that client's later calls until the bridge restarts.
-- **Decline** leaves it unrun.
+- **Allow once** — runs this single call.
+- **Allow for this session** — allows future calls from this client until the bridge restarts.
+- **Decline** — refuses the call.
 
-The check also applies inside `browser_run_python` scripts and batch or workflow steps. Your own
-Python API scripts are not asked.
+Tool approvals are enforced inside `browser_run_python` scripts, batches, and workflows as well.
+Standalone scripts you run via the Python API are not prompted.
 
-Each tool is asked for by its own name. `browser_check` (`tab.check` in a script) clicks custom
-checkboxes, switches and radios (elements with those ARIA roles), so checking only
-`browser_click` does not cover those clicks: check `browser_check` as well.
+!!! note "`browser_check` vs. `browser_click`"
+    Each tool is checked by its own name. Because `browser_check` (`tab.check` in Python) clicks
+    custom ARIA checkboxes, switches, and radios, requiring approval for `browser_click` alone does
+    not cover `browser_check`—check both if you want to approve all clicks.
 
 ## Ask-before-act
 
-An opt-in policy that holds form submits, submit/payment-like buttons ("Place order", "결제하기"),
-Enter in form fields, agent JavaScript, cookie/session/storage access, clipboard, downloads,
-and payment-like URLs until you approve ([details](api-reference.md#ask-before-act)).
+Ask-before-act is an opt-in policy that holds high-impact actions—form submissions, submit/payment
+buttons (e.g. *"Place order"*, *"결제하기"*), pressing Enter in form fields, agent JavaScript,
+cookie/session/storage access, clipboard access, downloads, and payment-like URLs—until you approve
+them ([full rules](api-reference.md#ask-before-act)).
 
-- `browser_set_policy(ask=True)`: the agent can turn it off again, so it only guards accidents.
-- Locked: `KITSUNE_ASK_BEFORE_ACT=1` or `kitsune-bridge start --ask-before-act`. It writes
-  `~/.kitsune/ask-before-act-locked` (Windows: `%USERPROFILE%\.kitsune\ask-before-act-locked`), and every bridge starts locked while that file exists. To
-  unlock, remove the variable, delete the file and run `kitsune-bridge stop`.
+- **Session-level (advisory):** Call `browser_set_policy(ask=True)`. Because the agent can also turn it off, this only guards against accidents.
+- **Locked mode (enforced):** Set `KITSUNE_ASK_BEFORE_ACT=1` in your MCP client config, or start the bridge with `kitsune-bridge start --ask-before-act`:
 
-```toml
-[mcp_servers.kitsune.env]
-KITSUNE_ASK_BEFORE_ACT = "1"
-```
+    ```toml
+    [mcp_servers.kitsune.env]
+    KITSUNE_ASK_BEFORE_ACT = "1"
+    ```
 
-The target is checked before acting; a page that changes in between (e.g. navigates to checkout)
-is not caught.
+    Locked mode creates `~/.kitsune/ask-before-act-locked` (Windows: `%USERPROFILE%\.kitsune\ask-before-act-locked`), keeping every bridge locked until you remove the env var, delete the lock file, and run `kitsune-bridge stop`.
+
+!!! note "Timing limit"
+    Ask-before-act inspects the target right before acting; if the page dynamically navigates (e.g.,
+    to a checkout page) mid-action, that change is not caught.
 
 ## Approving held actions
 
-A held call returns `needs_user` with `state.reason: "approval"` and does not run.
+Any held action returns `needs_user` with `state.reason: "approval"` without running.
 
-- **Clients with elicitation** (Claude Code, Codex) ask you in their prompt with the action,
-  target and tab. Approve runs that one call; the agent never sees a token. Declined or dismissed
-  calls return `state.decision` `declined` or `cancelled`; `browser_resume` (`browser_recover`'s
-  `resume` action on the default tool list) asks again. Batch and
-  workflow steps are not asked about: the agent repeats the step as a direct call.
-- **Other clients** get a single-use `confirm_token` (120 s, bound to the exact action). The agent
-  should ask you, then repeat the call with it. The agent can do this without asking, so it guards
-  only against accidents; have your client prompt you before tool calls.
+- **Clients with elicitation (Claude Code, Codex):** Your client prompts you directly with the action, target, and tab. Approving runs that single call without exposing a token to the agent. Declined or cancelled calls return `state.decision` (`declined` or `cancelled`); `browser_resume` (`browser_recover` with `action: "resume"`) re-prompts. Batch and workflow steps are not elicited directly—the agent repeats the held step as a direct call.
+- **Other clients (`confirm_token` fallback):** Kitsune returns a single-use `confirm_token` (valid for 120 seconds, bound to that exact call). The agent asks you in chat, then retries with the token. Because an agent could technically pass the token without asking, this guards against accidents only—enable tool-call confirmation in your client for stronger control.
 
-The audit log (`browser_audit`) records each approval as `elicitation` or `token`
+Every approval is recorded in `browser_audit` as `elicitation` or `token`
 ([Approval prompts](api-reference.md#approval-prompts)).

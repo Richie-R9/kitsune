@@ -1,135 +1,130 @@
 # Checkpoint and resume
 
-A `browser_batch`, `browser_parallel` or `browser_workflow` call that did not finish `ok`, or a
-direct call that stopped on `needs_user`, can be continued with `browser_resume`. One rule holds:
-**a resume never resends a write that ran `ok`, and resends a write whose outcome is `unknown`
-only after the caller observed that it did not take effect.**
+When a `browser_batch`, `browser_parallel`, or `browser_workflow` call does not finish `ok`—or when
+a direct tool call stops on `needs_user`—you can pick up where it left off with `browser_resume`
+(or `browser_recover(action="resume", ...)` on the default tool surface).
 
-## Checkpoints
+!!! important "Core safety guarantee"
+    A resume **never resends a write that already succeeded (`ok`)**, and only resends an `unknown`
+    write after the caller explicitly observes and reports that it did not take effect.
 
-A container call whose `status` is not `ok` keeps a checkpoint, and its response adds `call` and
-`resume_token` to `results`, `progress`, `status` and `summary`
-([Container progress](api-reference.md#container-progress)):
+## How checkpoints work
+
+Any container call whose `status` is not `ok` saves a checkpoint and adds `call` and `resume_token`
+to its response ([Container progress](api-reference.md#container-progress)):
 
 ```json
-{ "results": [{ "ok": true }, { "error": "Command timed out after 30s", "code": "timeout", "retryable": false }],
+{
+  "results": [
+    { "ok": true },
+    { "error": "Command timed out after 30s", "code": "timeout", "retryable": false }
+  ],
   "progress": [
     { "index": 0, "action": "click", "tabId": 3, "status": "ok" },
     { "index": 1, "action": "submitForm", "tabId": 3, "status": "unknown" },
-    { "index": 2, "action": "pageText", "tabId": 3, "status": "skipped" }],
+    { "index": 2, "action": "pageText", "tabId": 3, "status": "skipped" }
+  ],
   "status": "unknown",
   "call": 42,
-  "resume_token": "x3J..." }
+  "resume_token": "x3J..."
+}
 ```
 
-- Resuming needs both `call` (the audit call id) and the random `resume_token`.
-- Checkpoints live in bridge memory only (never on disk or in the audit log): at most 20, each
-  expiring 30 minutes after its call. A bridge restart loses them. Only a hash of the token is kept.
+- **Credentials:** Resuming requires both `call` (the audit call ID) and the random `resume_token`.
+- **Storage & TTL:** Checkpoints live in bridge memory only (never written to disk or audit logs, and only a hash of the token is stored). The bridge keeps up to **20** checkpoints, each expiring after **30 minutes** or on bridge restart.
 
-## browser_resume
+## Using `browser_resume`
 
-```
+```python
 browser_resume(call, resume_token, observed=None, wait=120)
 ```
 
-On the default tool list it is `browser_recover` with `action: "resume"` and the same arguments.
+*(On the default tool list: `browser_recover(action="resume", call=..., resume_token=..., observed=..., wait=120)`.)*
 
-The response has the shape of the original call. If it still did not finish `ok`, it carries the
-same `call` and a new `resume_token`; the old token stops working. A container resume has a fixed
-300 s deadline.
+The response matches the shape of the original call. If it still does not finish `ok`, it keeps the
+same `call` and rotates to a new `resume_token` (invalidating the previous token). Container resumes
+have a fixed 300-second deadline.
 
 ### Step paths
 
-| Path | Step |
-|---|---|
-| `"2"` | top-level command 2 |
-| `"0.1.3"` | step 3 of sequence 1 of the `parallel` at command 0 |
-| `"1.2"` | step 2 of the `sequence` at command 1 |
+Identify nested steps in `observed` using dot-separated indices:
 
-### What each step does
+| Path | Refers to |
+| --- | --- |
+| `"2"` | Top-level command `2` |
+| `"0.1.3"` | Step `3` of sequence `1` inside the `parallel` at command `0` |
+| `"1.2"` | Step `2` inside the `sequence` at command `1` |
 
-| Last record | Resume |
-|---|---|
-| `ok` | Not sent; its result is reused (`resumed: "kept"`). An `ok` read in a `sequence` reruns if a later step uses its result via `${$N...}` |
-| `skipped` | Sent |
-| `failed` | Sent again |
-| `held` | Sent again through ask-before-act, so it stays held while ask mode is on. Report it `"applied"` after confirming it directly |
-| `unknown` read | Sent again |
-| `unknown` write | Refused until `observed` reports `"not_applied"` (resend) or `"applied"` (mark `ok`) |
+### Resume behavior by step status
 
-Writes include the bridge's [write actions](api-reference.md#action-errors), agent JavaScript,
-cookies, storage, clipboard, downloads, `broadcast`, `navigate`, `newTab`, `closeTab` and
-`switchTab`. `sequence` and `parallel` resume step by step; other blocks (`if`, `while`, `try`,
-`retry`, `broadcast`) resume as one step, and one containing a write that ran `ok` accepts only
-`"applied"`.
+| Previous status | What resume does |
+| --- | --- |
+| `ok` | Skipped; reuses cached result (`resumed: "kept"`). *(An `ok` read inside a `sequence` reruns if a later step interpolates `${$N...}` from it.)* |
+| `skipped` | Runs normally |
+| `failed` | Runs again |
+| `held` | Re-evaluated by ask-before-act (stays held while ask mode is on). Mark it `"applied"` in `observed` after confirming it via a direct call. |
+| `unknown` read | Runs again |
+| `unknown` write | Refused until `observed` specifies `"not_applied"` (resend) or `"applied"` (mark `ok`) |
 
-`observed` maps step paths to `"applied"` or `"not_applied"`, for `unknown`, `held` and `failed`
-steps only. Every resumed step passes the current policy again; confirmation tokens are never
-honored inside a resume.
+- **What counts as a write:** All bridge [write actions](api-reference.md#action-errors), agent JavaScript, cookies, storage, clipboard, downloads, `broadcast`, `navigate`, `newTab`, `closeTab`, and `switchTab`.
+- **Control-flow blocks:** `sequence` and `parallel` resume step by step; `if`, `while`, `try`, `retry`, and `broadcast` resume as a single unit (if one already executed an `ok` write, it only accepts `"applied"`).
+- **Policy re-check:** `observed` maps paths of `unknown`, `held`, or `failed` steps to `"applied"` or `"not_applied"`. Every resumed step is checked against current policies again; confirmation tokens are never accepted inside a resume.
 
 ### Workflows
 
-A workflow checkpoint keeps the file's SHA-256; a changed file is refused with `workflow_changed`.
-Batch and workflow checkpoints keep the call's default tab.
+Workflow checkpoints record the file's SHA-256 hash—if the workflow file was modified in the
+meantime, resuming fails with `workflow_changed`. Batch and workflow checkpoints preserve the
+original default tab.
 
 ### Parallel
 
-Sequences each continue from their own records. A sequence is refused (nothing sent)
-with `tab_closed` if a tab it needs was closed, `tab_owned` if another sequence claimed a tab it
-writes, or `tab_claimed` if another running `parallel` writes it.
+Each sequence resumes independently from its own progress record. A sequence refuses to run (sending
+nothing) if a needed tab was closed (`tab_closed`), another sequence claimed a tab it writes
+(`tab_owned`), or another active `parallel` call writes it (`tab_claimed`).
 
 ### Errors
 
-All except `resume_failed` send nothing and keep the checkpoint.
+Every error below except `resume_failed` sends nothing and preserves the checkpoint:
 
-| `code` | HTTP | Meaning |
-|---|---|---|
-| `checkpoint_not_found` | 404 | Finished `ok`, expired, pushed out, being resumed, or the bridge restarted |
-| `resume_token_invalid` | 403 | Not the latest token |
-| `workflow_changed` | 409 | The workflow file changed |
-| `observed_invalid` | 400 | `observed` names a step that cannot take it, or an invalid value (`state.steps`) |
-| `observed_required` | 400 | A step needs an observation (`state.steps`) |
-| `resume_failed` | 200 | Internal error; `progress` reports what ran and the checkpoint is dropped |
+| `code` | HTTP | Cause |
+| --- | --- | --- |
+| `checkpoint_not_found` | 404 | Already finished `ok`, expired, evicted, currently resuming, or bridge restarted |
+| `resume_token_invalid` | 403 | Token does not match the latest issued token |
+| `workflow_changed` | 409 | Underlying workflow file changed since checkpoint creation |
+| `observed_invalid` | 400 | `observed` references a non-observable step or uses an invalid value (`state.steps`) |
+| `observed_required` | 400 | One or more `unknown` write steps require an observation (`state.steps`) |
+| `resume_failed` | 200 | Internal error; `progress` shows what ran and the checkpoint is discarded |
 
 ### Audit log
 
-Resumed steps are audited with `parent: {call, path, resumed: true}`
-([Audit log](api-reference.md#audit-log)). The token never appears in any log.
+Resumed steps appear in the [audit log](api-reference.md#audit-log) with
+`parent: {call, path, resumed: true}`. Resume tokens are never logged.
 
 ## Direct calls
 
-A direct call that stops on `needs_user` unresolved (an approval hold without elicitation, a
-declined or unanswered [approval prompt](api-reference.md#approval-prompts), or a
-[`browser_ask_user`](api-reference.md#browser_ask_userreason-message-tab_idnone) request) adds
-`call` and `resume_token` to its result. Tab handoff requests and tools without `confirm_token`
-get no checkpoint.
+A direct tool call that stops unresolved on `needs_user`—an approval hold without elicitation, a
+declined/unanswered [approval prompt](api-reference.md#approval-prompts), or a
+[`browser_ask_user`](api-reference.md#browser_ask_userreason-message-tab_idnone) call—also attaches
+`call` and `resume_token`. *(Tab handoff requests and tools without `confirm_token` are not
+checkpointed.)*
 
-The MCP server that made the call keeps the checkpoint in memory under the same limits (20, 30
-minutes). Another client or a restarted server cannot resume it.
+Direct-call checkpoints live in the calling MCP server's memory under the same limits (20 entries,
+30 minutes) and cannot be resumed by another client or after a server restart.
 
-`browser_resume(call, resume_token, wait=120)` reruns the tool from the held request:
+Calling `browser_resume(call, resume_token, wait=120)` restarts from the held step:
 
-- **Nothing that ran `ok` is resent.** `browser_fill_form` skips fields filled before the hold;
-  `browser_type(submit=true)` held at Enter only presses Enter.
-- **It grants nothing a new call wouldn't.** The request passes the current policy and tab
-  permissions again; if the hold no longer applies, it runs.
-- **It never waits for a hold to lift.** With elicitation, a renewed hold is asked about for up
-  to `wait` seconds (`wait=0` asks nothing). Without elicitation it returns `needs_user` again at
-  once with a new token.
-- `wait` is 0–300 seconds. For `sign_in` and `human_check` stops, the resume polls the tab every
-  second until the [`needs_user` hint](api-reference.md#needs_user-hints) is gone.
+- **No duplicate writes:** Already-completed sub-steps are skipped (e.g., `browser_fill_form` skips filled fields; `browser_type(submit=true)` held at Enter only presses Enter).
+- **Same policy rules:** Re-checks current policy and tab permissions—if the hold no longer applies, it runs immediately.
+- **Waiting (`wait` = 0–300 s):** With elicitation, re-prompts for up to `wait` seconds (`wait=0` does not prompt). Without elicitation, returns `needs_user` immediately with a fresh token. For `sign_in` and `human_check` stops, polls the tab every second until the [`needs_user` hint](api-reference.md#needs_user-hints) clears.
+- **`browser_ask_user`:** Checkpointed when dismissed/unanswered, or (without elicitation) while a `sign_in`/`human_check` hint is present; resuming re-asks or waits for the hint to clear.
 
-`browser_ask_user` keeps a checkpoint when the prompt was dismissed or unanswered, or, without
-elicitation, when the tab showed a `sign_in`/`human_check` hint; the resume asks again or waits
-for the hint to clear.
+| `code` | Cause |
+| --- | --- |
+| `current_tab_changed` | Agent switched current tab; re-select it or invoke the tool directly |
+| `observed_invalid` | `observed` was passed (direct calls have no step list) |
+| `resume_token_invalid` | Token is not the latest one |
 
-| `code` | Meaning |
-|---|---|
-| `current_tab_changed` | The agent made another tab current; select it again or call the tool again |
-| `observed_invalid` | `observed` was given; direct calls have no steps |
-| `resume_token_invalid` | Not the latest token |
+## Without `browser_resume`
 
-## Without browser_resume
-
-Once a checkpoint is gone, send a new batch starting at the first record that is not `ok` (after
-checking the page for `unknown` ones), or call the direct tool again.
+If a checkpoint has expired or been lost, inspect the page for any `unknown` steps and send a fresh
+batch starting from the first non-`ok` step—or re-invoke the direct tool.

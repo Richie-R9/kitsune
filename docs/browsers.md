@@ -1,28 +1,29 @@
 # Supported browsers
 
-Kitsune is a Firefox add-on plus an MCP server, so it runs in browsers built on Firefox's engine
-(Gecko) **142 or later**, on macOS, Linux and [Windows](windows.md). Chromium and WebKit browsers
-cannot install it.
+Kitsune pairs a Firefox add-on with a local MCP server, so it runs on any desktop browser built on
+**Gecko 142 or later** across macOS, Linux, and [Windows](windows.md). Chromium and WebKit
+browsers cannot run it.
 
-To check a Firefox-based browser, open `about:support` and read `rv:` in **User Agent**
-(for example `rv:159.0`). If it is 142 or higher, the [signed XPI](installation.md) installs.
+!!! tip "Check your browser's Gecko version"
+    Open `about:support` and look for `rv:` inside **User Agent** (e.g., `rv:159.0`).
+    If it is **142 or higher**, the [signed `.xpi`](installation.md) will install.
 
-Gecko bases below are as of November 2026.
+*Gecko versions listed below are as of November 2026.*
 
 ## Tested
 
-The real-browser test suite runs on these.
+These browsers run the automated real-browser test suite.
 
 | Browser | Notes |
 | --- | --- |
-| Firefox 142+ | Release channel |
-| [Zen](https://zen-browser.app/) 1.23+ | 1.24b is on Firefox 159. Agent tabs are not [grouped](your-tabs.md#agent-tab-groups): Zen's collapsed groups hide no tab, and a tab added to a group in another space cannot be selected ([zen-browser/desktop#16518](https://github.com/zen-browser/desktop/issues/16518)) |
-| [LibreWolf](https://librewolf.net/) | Tracks Firefox releases. Resist Fingerprinting is on by default |
+| **Firefox 142+** | Release channel. Full feature support, including agent tab groups. |
+| **[Zen](https://zen-browser.app/) 1.23+** | `1.24b` is based on Firefox 159. Agent tabs are not [grouped](your-tabs.md#agent-tab-groups): Zen's collapsed groups don't hide tabs, and grouping a tab in another space prevents selecting it ([zen-browser/desktop#16518](https://github.com/zen-browser/desktop/issues/16518)). |
+| **[LibreWolf](https://librewolf.net/)** | Tracks Firefox releases. Resist Fingerprinting is enabled by default. |
 
 ## Should work (untested)
 
-These use Gecko 142 or later, but the test suite does not run on them. Please
-[open an issue](https://github.com/junyeong-nero/kitsune/issues) if one fails.
+These use Gecko 142+, though they are not part of the automated test suite. Please
+[open an issue](https://github.com/junyeong-nero/kitsune/issues) if you hit a problem.
 
 | Browser | Gecko base | Notes |
 | --- | --- | --- |
@@ -30,16 +31,16 @@ These use Gecko 142 or later, but the test suite does not run on them. Please
 | Firefox ESR 153 | 153 | ESR 140 is too old |
 | [Floorp](https://floorp.app/) | Firefox 159 (12.21+) | |
 | [Waterfox](https://www.waterfox.net/) 6.7+ | ESR 153 | |
-| [Mullvad Browser](https://mullvad.net/browser) 16.0+ | ESR 153 | Every window is private: allow **Run in Private Windows** for Kitsune in `about:addons` |
+| [Mullvad Browser](https://mullvad.net/browser) 16.0+ | ESR 153 | Every window is private—enable **Run in Private Windows** for Kitsune in `about:addons` |
 
 ## Not supported
 
-| Browser | Why |
+| Browser | Reason |
 | --- | --- |
-| Tor Browser | Routes localhost through Tor, so the add-on cannot reach the local bridge; extra add-ons also weaken its anonymity |
-| Firefox ESR 140, and forks still on it or older (for example Tor Browser 15, Mullvad Browser 15) | Gecko older than 142 |
-| Chrome, Edge, Brave, Vivaldi, Opera, Arc, Dia, Comet, ChatGPT Atlas and other Chromium browsers | Kitsune is a Firefox add-on. See [Does it work with Chrome?](faq.md#does-it-work-with-chrome) |
-| Safari and other WebKit browsers | Not a Firefox add-on host |
-| WebKit browsers that load Firefox add-ons ([Orion](https://kagi.com/orion/), [Aster](https://aster.aryan.am/)) | Untested. Their add-on layers emulate the WebExtensions API, but Kitsune also needs Gecko-only parts: `tabs.captureTab` for screenshots and Xray wrappers (`wrappedJSObject`, `exportFunction`) in its content script |
-| Pale Moon, Basilisk | Goanna/UXP engine, no modern WebExtensions |
-| Mobile browsers (Firefox for Android, iOS) | The MCP server and bridge run on a desktop |
+| **Tor Browser** | Routes `localhost` through Tor, blocking access to the local bridge; extra add-ons also weaken anonymity. |
+| **Firefox ESR 140** and older forks (e.g., Tor Browser 15, Mullvad Browser 15) | Gecko is older than 142. |
+| **Chromium browsers** (Chrome, Edge, Brave, Vivaldi, Opera, Arc, Dia, Comet, ChatGPT Atlas, etc.) | Kitsune is a Firefox add-on. See [Does it work with Chrome?](faq.md#does-it-work-with-chrome). |
+| **Safari** and WebKit browsers | Not a Firefox add-on host. |
+| **WebKit browsers with Firefox add-on layers** ([Orion](https://kagi.com/orion/), [Aster](https://aster.aryan.am/)) | Untested. Kitsune relies on Gecko-specific APIs: `tabs.captureTab` for background screenshots and Xray wrappers (`wrappedJSObject`, `exportFunction`) in content scripts. |
+| **Pale Moon, Basilisk** | Goanna/UXP engine; lacks modern WebExtensions support. |
+| **Mobile browsers** (Firefox for Android / iOS) | The MCP server and bridge run on a desktop OS. |

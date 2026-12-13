@@ -1,89 +1,77 @@
 # Tools
 
-Every client can call every tool. There are no capability groups to configure; which tools
-need your approval is set in the extension's options ([Your tabs and approvals](your-tabs.md)).
-`KITSUNE_SCRIPTING` only chooses what `tools/list` advertises:
+Every MCP client can invoke every Kitsune tool—there are no capability groups to wire up.
+Per-tool approvals are configured in the browser extension's options
+([Your tabs and approvals](your-tabs.md)).
 
-| Setting | `tools/list` |
-| --- | --- |
-| Default (unset or `1`) | 2 [code-first tools](#default-tools), and `browser_recover` once a session needs it |
-| `KITSUNE_SCRIPTING=0` | 27 [`core` tools](#core-tools) + 3 [gateway tools](#finding-tools-without-a-restart) |
+`KITSUNE_SCRIPTING` controls only which tools `tools/list` advertises:
 
-Any other value fails at startup, as do the removed `KITSUNE_CAPS`, `KITSUNE_PUBLISH` and
-`KITSUNE_MODE`. Unlisted tool names stay callable; `tools/list` is discovery, not an
-authorization boundary. `browser_status` reports the active `surface` (`minimal` or `legacy`).
+| Setting | Advertised in `tools/list` | `surface` in `browser_status` |
+| --- | --- | --- |
+| **Default** (unset or `1`) | 2 [code-first tools](#default-tools), plus `browser_recover` once needed | `minimal` |
+| **`KITSUNE_SCRIPTING=0`** | 27 [`core` tools](#core-tools) + 3 [gateway tools](#finding-tools-without-a-restart) | `legacy` |
+
+!!! note "Startup validation"
+    Any value for `KITSUNE_SCRIPTING` other than `0` or `1`—as well as the removed variables
+    `KITSUNE_CAPS`, `KITSUNE_PUBLISH`, and `KITSUNE_MODE`—causes the server to refuse startup.
+    Unlisted tool names remain directly callable (`tools/list` is for discovery, not authorization).
 
 ## Default tools
 
-- `browser_run_python`: reads, inputs, waits, conditions and filtering, tabs, and images for the
-  model
-- `browser_tabs`: the handoff request (`action: "request"`)
-- `browser_recover`: what a script cannot do alone, by `action`:
-    - `resume` (`call`, `resume_token`, optional `observed`, `wait`): continue a stopped call
-      ([`browser_resume`](api-reference.md#browser_resumecall-resume_token-observednone-wait120))
-    - `ask` (`reason`, `message`, optional `tab_id`): ask the user for help
-      ([`browser_ask_user`](api-reference.md#browser_ask_userreason-message-tab_idnone))
-    - `tool` (`name`, optional `arguments`): inspect or run one direct tool, for approval or
-      recovery (`browser_tools_call`)
+By default, Kitsune exposes a minimal **code-first** surface to keep per-turn token overhead low:
 
-`browser_recover` replaced `browser_resume`, `browser_ask_user` and `browser_tools_call` on this
-list (#698), so their definitions are sent to the model once instead of three times. Each action
-runs that tool, with its validation, approvals and results; an argument of another action is an
-`invalid_argument` and nothing is sent. Hints on this surface name the action
-(`browser_recover(action="resume", call, resume_token)`). The three old names are no longer
-listed but still answer a direct call, and the legacy list keeps them.
+| Tool | Purpose |
+| --- | --- |
+| `browser_run_python` | Run Python to read pages, interact, wait, filter data, manage tabs, and capture screenshots |
+| `browser_tabs` | Request a tab handoff (`action: "request"` with `tab_id`, `reason`, optional `confirm_token`) |
+| `browser_recover` | Handle what scripts cannot do alone—loaded on demand (see below) |
 
-`tools/list` leaves `browser_recover` out until a result of the session needs it (#698): a
-`needs_user` stop (of a direct call, or a script's `failed_operation`), a `needs_user` hint of the
-page, a `resume_token`, or a hint that names `browser_recover` (such as `dialog_open`'s). Then
-it lists it and sends `notifications/tools/list_changed` (the server advertises
-`tools.listChanged`), once per session. It answers before it is listed, and those results' hints
-name the call, so a client that does not refresh its list on the notification can still make it.
-Script failures other than a `needs_user` stop do not name it.
+### On-demand `browser_recover`
 
-Scripts manage tabs and return screenshots (#698), so `browser_take_screenshot` is not listed and
-`browser_tabs` is listed with its `request` action only (`tab_id`, `reason`, `confirm_token`): a
-handoff is the one tab operation a script cannot make. `browser.tabs()` lists tabs,
-`browser.new_tab(url)` opens one in the background, `browser.tab(id)` works in any tab without
-switching your view (instead of `select`), and `tab.close()` closes one. A script whose `result`
-is PNG or JPEG bytes returns them as an image:
+`browser_recover` consolidates three recovery actions under a single `action` parameter:
 
-```python
-result = browser.tab(tab_id).screenshot(preview=True)   # any tab, one the script opened included
-```
+- **`resume`** (`call`, `resume_token`, optional `observed`, `wait`) — continue a stopped call ([`browser_resume`](api-reference.md#browser_resumecall-resume_token-observednone-wait120))
+- **`ask`** (`reason`, `message`, optional `tab_id`) — ask the user for help ([`browser_ask_user`](api-reference.md#browser_ask_userreason-message-tab_idnone))
+- **`tool`** (`name`, optional `arguments`) — inspect a tool's schema (omit `arguments`) or run one direct tool for approval/recovery (`browser_tools_call`)
 
-`preview=True` downscales a large capture as `browser_take_screenshot` does. Both tools still
-answer a direct call with every action and argument, and the legacy list keeps them as they were.
+To save tokens at session start, `browser_recover` is omitted from `tools/list` until a session
+result actually needs it (a `needs_user` stop or page hint, a `resume_token`, or a hint naming
+`browser_recover`, such as `dialog_open`). Once triggered, the server adds it to `tools/list` and
+emits `notifications/tools/list_changed`. It is always callable even before being listed, and the
+legacy tool names (`browser_resume`, `browser_ask_user`, `browser_tools_call`) remain callable directly.
 
-`browser_run_python` runs **trusted local Python, not a sandbox**: scripts have host file and
-network access ([Python scripting](python-api.md#python-scripting-through-mcp)). It supplies
-`browser` and the MCP-selected `tab`:
+Passing an argument belonging to a different `action` returns `invalid_argument` without sending anything.
+
+### Working with `browser_run_python`
+
+!!! warning "Not a sandbox"
+    `browser_run_python` executes local Python with host file and network access.
+    Require approval for it in extension options, or set `KITSUNE_SCRIPTING=0` for untrusted clients.
+    See [Python scripting through MCP](python-api.md#python-scripting-through-mcp).
+
+Scripts receive two pre-bound objects—`browser` and the currently selected `tab`:
 
 ```python
-result = tab.hover("#menu")["snapshot"]   # what the hover changed, with refs
+# Hover a menu and inspect what opened
+result = tab.hover("#menu")["snapshot"]
 ```
 
-Group only actions whose targets are already known, and return the observation the next
-decision needs. An action returns what it changed under `snapshot`, and a script that prints
-nothing and sets no `result` returns its last action's snapshot
-([details](python-api.md#python-scripting-through-mcp)). `help(tab.hover)` prints one method's
-signature. `browser.tabs()` returns dicts; wrap one with `browser.tab(t["id"])`. A script result
-also lists the dialogs and `downloads` its actions started, loads the user's
-[navigation domains](security.md#navigation-domains) stopped (`navigation_warnings`), and, once per
-site, the [site helpers](python-api.md#site-helpers) saved for it when you turned them on.
+- **Tabs & screenshots:** Because scripts manage tabs directly (`browser.tabs()`, `browser.new_tab(url)`, `browser.tab(id)`, `tab.close()`), `browser_tabs` only advertises `request` (handoff) and `browser_take_screenshot` is omitted from the default list. Return PNG/JPEG bytes in `result` to send an image to the model:
 
-Approvals and user-tab protection apply to script requests as to direct calls. A tool that
-needs approval is asked about mid-script. Other approval stops end the script without
-replaying completed work: the result's `failed_operation.recovery_tool` names a tool to call
-through `browser_recover` with `action: "tool"` (omit `arguments` to see its schema; pass them
-to run it). Scripts
-cannot submit `confirm_token`s and are never checkpointed.
+    ```python
+    result = browser.tab(tab_id).screenshot(preview=True)
+    ```
+
+    `preview=True` downscales large captures just like `browser_take_screenshot`. *(Both `browser_tabs` and `browser_take_screenshot` still accept all full arguments if called directly.)*
+- **Compact feedback:** Every action returns what changed under `snapshot`, and a script that prints nothing and sets no `result` automatically returns its last action's snapshot. Use `help(tab.hover)` to inspect any method signature, and wrap dict entries from `browser.tabs()` with `browser.tab(t["id"])`.
+- **Automatic side-channel reports:** Script results also surface triggered `dialogs`, started `downloads`, blocked loads (`navigation_warnings` from [navigation domains](security.md#navigation-domains)), and approved [site helpers](python-api.md#site-helpers) once per site.
+- **Approvals inside scripts:** User-tab protection and per-tool approvals apply inside scripts. Tools requiring extension approval pause mid-script. Other approval holds stop the script cleanly without replaying completed work and report `failed_operation.recovery_tool` to run via `browser_recover(action="tool")`. Scripts cannot pass `confirm_token`s and are never checkpointed.
 
 ### Python equivalents
 
-| Direct tool | Python |
+| Direct tool | Python equivalent |
 | --- | --- |
-| `browser_tabs` `list`, `new`, `select`, `close` | `browser.tabs()`, `browser.new_tab(url)`, `browser.tab(id)`, `tab.close()` |
+| `browser_tabs` (`list`, `new`, `select`, `close`) | `browser.tabs()`, `browser.new_tab(url)`, `browser.tab(id)`, `tab.close()` |
 | `browser_take_screenshot` | `result = tab.screenshot(preview=True)` |
 | `browser_close` | `tab.close()` |
 | `browser_hover` | `tab.hover(target)` |
@@ -95,70 +83,53 @@ cannot submit `confirm_token`s and are never checkpointed.
 | `browser_resize` | `tab.resize_window(width, height)` |
 | `browser_console_messages` | `tab.watch_console()`, then `tab.console_logs()` |
 | `browser_network_requests` | `tab.network.resources()` |
-| `browser_evaluate` | `tab.evaluate(function, target)` (developer build only) |
+| `browser_evaluate` | `tab.evaluate(function, target)` *(developer build only)* |
 
-Everything else is in the [Python API](python-api.md).
+See the full [Python API](python-api.md) for all methods.
 
 ## Core tools
 
-With `KITSUNE_SCRIPTING=0`, `tools/list` has Playwright MCP's 25 core tools, published verbatim
-from `src/kitsune/playwright_tools.json`, plus Kitsune's `browser_resume` and `browser_ask_user`.
-A client or prompt written for [Playwright MCP](https://github.com/microsoft/playwright-mcp)
-works unchanged, but results are Kitsune's compact JSON. Differences:
+When `KITSUNE_SCRIPTING=0`, `tools/list` publishes Playwright MCP's 25 core tools verbatim (from
+`src/kitsune/playwright_tools.json`) plus `browser_resume` and `browser_ask_user`. Existing
+[Playwright MCP](https://github.com/microsoft/playwright-mcp) prompts work unchanged, returning
+Kitsune's compact JSON.
 
-- **Current tab.** Tools act on the tab `browser_tabs` `new` or `select` made current. `select`
-  takes any tab without switching your view; on a tab the agent cannot write, results say
-  `read_only: true`. Without a current tab, reads use the active tab and writes return
-  `no_current_tab` ([No current tab](api-reference.md#no-current-tab)); after a server restart
-  that error lists the tabs this client opened in `state.ownTabs`. A tab opened by an action
-  (e.g. a `target=_blank` click) becomes current and is named in `current_tab`.
-  `browser_close` closes the current tab, never the browser.
-- **Targets.** `target` is a snapshot ref (`e12`), a CSS selector or a supported Playwright
-  selector ([Target selectors](api-reference.md#target-selectors)). Writes need exactly one
-  match, else `ambiguous_target`. Refs stay valid while their nodes stay attached.
-- **Snapshots.** Inline snapshots are capped at 12,000 characters, cut between blocks, with
-  `truncated: true`. Long runs of similar items collapse to `… N more similar items`; snapshot
-  the container ref to list them. `browser_find` searches collapsed items too.
-- **Sliders and keys.** `browser_fill_form` `type: "slider"` sets native and ARIA sliders.
-  `browser_press_key` accepts an extra `repeat` (1–100).
-- **Dialogs.** Without a policy, an agent's tab dismisses dialogs and a user's tab shows them;
-  page actions report them in `dialogs`. `browser_handle_dialog` sets how the next dialogs are
-  answered; one already open cannot be (`dialog_open`).
-- **Uploads.** `browser_file_upload` fills the file input last clicked (or the page's only one).
-- **JavaScript.** `browser_evaluate` needs the developer build.
-- **Console and network.** Console capture starts on first use. Network requests come from
-  resource timing; no headers or bodies.
-- **Screenshots.** PNG or JPEG; `scale` is ignored. An extra `tab_id` captures that tab instead
-  of the current one, without making it current or showing it.
-- **Not supported.** `browser_emulate_media` and `browser_run_code_unsafe` return
-  `not_supported`.
-- **File names.** A relative `filename` resolves against `KITSUNE_OUTPUT_DIR`, else the client's
-  first `file://` root, else the server's working directory.
+### Differences from Playwright MCP
 
-Approval holds still apply. Core schemas have no `confirm_token`, but the tools accept it for
-clients without elicitation ([Approving held actions](your-tabs.md#approving-held-actions)).
+- **Current tab:** Actions run on the tab chosen by `browser_tabs` `new` or `select` (selecting never switches your view; read-only tabs report `read_only: true`). Without a current tab, reads use the active tab and writes return `no_current_tab` (listing this client's tabs in `state.ownTabs` after a server restart; see [No current tab](api-reference.md#no-current-tab)). A tab opened by an action (like `target=_blank`) becomes current (`current_tab`). `browser_close` closes the current tab, never the browser.
+- **Targets:** Accepts snapshot refs (`e12`), CSS selectors, or supported Playwright selectors ([Target selectors](api-reference.md#target-selectors)). Writes require a single match (`ambiguous_target` otherwise). Refs remain valid while their DOM nodes stay attached.
+- **Snapshots:** Inline snapshots cap at 12,000 characters (`truncated: true`). Repeated sibling items collapse to `… N more similar items`—snapshot the container ref to expand them, or search them with `browser_find`.
+- **Sliders & keys:** `browser_fill_form` `type: "slider"` supports native and ARIA sliders; `browser_press_key` accepts an optional `repeat` (1–100).
+- **Dialogs:** Without a dialog policy, agent tabs auto-dismiss dialogs while user tabs display them; actions report them in `dialogs`. `browser_handle_dialog` sets how upcoming dialogs are handled (an already-open dialog returns `dialog_open`).
+- **Uploads, JS, console & network:** `browser_file_upload` fills the last-clicked (or only) file input. `browser_evaluate` requires the developer build. Console capture begins on first call. Network requests come from Performance Resource Timing (no headers or bodies).
+- **Screenshots:** PNG or JPEG (`scale` is ignored). Accepts an extra `tab_id` to capture another tab without selecting or showing it.
+- **Unsupported tools:** `browser_emulate_media` and `browser_run_code_unsafe` return `not_supported`.
+- **Relative filenames:** Resolved against `KITSUNE_OUTPUT_DIR`, else the client's first `file://` root, else the server working directory.
+- **Approvals:** Core schemas omit `confirm_token`, but all tools accept it for non-elicitation clients ([Approving held actions](your-tabs.md#approving-held-actions)).
 
 ## Finding tools without a restart
 
-On the legacy surface three gateway tools reach the unlisted tools:
+On the legacy surface (`KITSUNE_SCRIPTING=0`), three gateway tools let agents discover and call
+unlisted tools dynamically:
 
-- `browser_tools_search(query, limit=5)`: find tools with their schemas; an empty query lists all.
-- `browser_tools_call(name, arguments)`: run one tool.
-- `browser_tools_publish(names)`: add tools or groups to this session's `tools/list`.
+| Gateway tool | Purpose |
+| --- | --- |
+| `browser_tools_search(query, limit=5)` | Search unlisted tools and return their schemas (empty query lists all) |
+| `browser_tools_call(name, arguments)` | Invoke any tool directly |
+| `browser_tools_publish(names)` | Add tools or groups to this session's `tools/list` |
 
-A gateway call takes the direct call's path: the same validation, approvals, tab protection and
-redaction, and its audit entry records `via`. Your client's permission prompt may show only
-`browser_tools_call`, not the tool it runs.
+Gateway calls pass through the exact same validation, approvals, tab protection, and redaction as
+direct calls, and record `via` in the audit log. *(Note: your MCP client's own permission prompt may
+only display `browser_tools_call`, not the inner tool name.)*
 
-Tool annotations (read-only, destructive, …) are hints for clients, not enforced policy. The
-bridge enforces `browser_set_policy` (`readonly`, `allow`/`deny`,
-[ask-before-act](api-reference.md#ask-before-act)).
+MCP tool annotations (such as read-only or destructive) are client hints only; enforced rules live
+in the bridge (`browser_set_policy` and [ask-before-act](api-reference.md#ask-before-act)).
 
 ## Tool list
 
-Kitsune-owned tools take `tab_id` for background tabs and share one action contract (`ref`,
-`wait`, `expect`, `confirm_token`, `first`) documented on `browser_check`. See the
-[API reference](api-reference.md) for parameters.
+All Kitsune-owned tools accept `tab_id` for background tabs and share the common action contract
+(`ref`, `wait`, `expect`, `confirm_token`, `first`) documented under `browser_check`. See the
+[API reference](api-reference.md) for parameter details.
 
 | Group | Tools |
 | --- | --- |
@@ -170,6 +141,6 @@ Kitsune-owned tools take `tab_id` for background tabs and share one action contr
 | `automation` | `browser_batch`, `browser_broadcast`, `browser_parallel`, `browser_pool_acquire`, `browser_pool_release`, `browser_retry`, `browser_scheduler`, `browser_sync_barrier`, `browser_tab_pool`, `browser_workflow`, `browser_workflows` |
 | `network` | `browser_capture_network`, `browser_downloads`, `browser_intercept` |
 | `storage` | `browser_clear_browsing_data`, `browser_clipboard`, `browser_cookies`, `browser_delete_session`, `browser_list_sessions`, `browser_load_session`, `browser_save_session`, `browser_storage` |
-| `history` | `browser_bookmarks_search`, `browser_history_search`, `browser_history_visits` (also need the user's grant in the extension options) |
+| `history` | `browser_bookmarks_search`, `browser_history_search`, `browser_history_visits` *(requires opt-in permission in extension options)* |
 | `admin` | `browser_audit`, `browser_cache`, `browser_get_policy`, `browser_health`, `browser_logs`, `browser_reload_extension`, `browser_set_policy`, `browser_status` |
-| gateway | `browser_tools_call`, `browser_tools_publish`, `browser_tools_search` (legacy surface) |
+| gateway | `browser_tools_call`, `browser_tools_publish`, `browser_tools_search` *(legacy surface)* |

@@ -1,143 +1,112 @@
 # Security
 
-The bridge protects against:
+!!! tip "Recommended setup"
+    - Use a **dedicated browser profile** containing only the accounts the agent needs (no banking, primary email, or work SSO).
+    - Enable [tool approvals](your-tabs.md#tools-that-need-your-approval) or [ask-before-act](your-tabs.md#ask-before-act) for actions you want to review first.
+    - Treat saved sessions, screenshots, and logs as sensitive—never paste real secrets into bug reports.
 
-- **Web pages calling the local API.** The HTTP API needs a bearer token and sends no CORS headers.
-- **DNS rebinding.** Requests with a `Host` other than `127.0.0.1`/`localhost` are rejected.
-- **Pages posing as the extension.** The WebSocket accepts only `moz-extension://` origins, and
-  `chrome-extension://` origins of the extension IDs in `KITSUNE_CHROME_EXTENSION_IDS` (unset by
-  default; [Chrome build](development.md#chrome-build-proof-of-concept)).
+## What Kitsune protects against
 
-It does not protect against:
+The local bridge enforces three boundary checks:
 
-- **Prompt injection.** A page can contain instructions, and the agent acts with every account
-  you are signed into.
-- **Local processes** running as your user, which can read the token.
-- **Python scripting.** `browser_run_python` (on by default) runs local Python with host file,
-  network and environment access. It is **not a sandbox**: code can bypass the browser API.
-  Require approval for it in the extension's options, or set `KITSUNE_SCRIPTING=0` for clients
-  you don't trust with local code.
-- **Site helpers**, once you turn them on (`KITSUNE_HELPERS=1`; off by default). Scripts then load
-  the Python in `~/.kitsune/helpers/` ([Site helpers](python-api.md#site-helpers)) with the same
-  trust as scripts, and a script that calls a helper does not show the helper's code. This makes
-  prompt injection persistent: a page can talk an agent into saving code there, and a later
-  session on that site would be pointed to that code and may run it. So a file is loaded or named
-  only after you approved its exact content, notes included, in the toolbar popup, and a changed
-  file waits again.
-  Kitsune does not read the code for you: read a file before you approve it. The approval is a
-  check, not a sandbox: a script is local Python and can `exec` a file itself, and a local program
-  can reach the browser profile that holds the approvals. Decline a file you don't trust, or
-  leave helpers off. Deleting a file keeps it from loading; its card stays in the popup until you
-  decline it.
-- **Sensitive page data.** Read tools redact passwords, one-time codes, card numbers, secret-named,
-  masked and autofilled fields ([Sensitive-field redaction](api-reference.md#sensitive-field-redaction)),
-  but detection is heuristic and `browser_evaluate` can read anything the page can.
-- **Typed values outside the bridge.** The audit log redacts typed text and stored secrets
-  ([Audit log](api-reference.md#audit-log)), but the page and the client's transcript see them.
-- **Sign-ins, beyond keeping them out of the chat.** [`kitsune login`](api-reference.md#terminal-sign-in)
-  takes your ID and password in a terminal and fills them only on the origin you confirmed there, so
-  they are not in the agent's results, the client's transcript, the audit log or the bridge log.
-  It does not hide them from:
-    - the page, or a site that looks like the one you meant. A page can talk an agent into asking
-      for a sign-in; the site name the terminal shows is the check, and it is yours to make;
-    - an agent that runs JavaScript in that page (`browser_evaluate` on the developer build);
-    - screenshots and the site itself, for the ID: the password is masked on screen, the ID is not,
-      and a site may show it again after a failed sign-in;
-    - a local program with the bridge token, which can send the same fill, also to your own tabs.
-- **Cookies, storage, sessions and the clipboard.** These tools need your approval by default;
-  lift it only for agents you trust with your accounts.
-- **Downloads an action starts.** An action's result lists the files it downloaded: id, file name
-  and state, no directory or URL; in ask mode, not the name either. Ids count up through the
-  browser's downloads, so a gap between two results' ids shows that other downloads happened
-  ([Downloads an action starts](api-reference.md#downloads-an-action-starts)).
-- **History and bookmarks.** Off until you allow it in Kitsune's options. Lookups are scoped
-  (30 days by default), redact token-like URL values and are audited
-  ([History and bookmarks](api-reference.md#history-and-bookmarks)).
-- **Authenticated actions.** MCP annotations are client hints, not approvals.
-  [Tool approvals](your-tabs.md#tools-that-need-your-approval) and
-  [ask-before-act](your-tabs.md#ask-before-act) hold actions for you. Approval in the client's
-  prompt bypasses the agent; the `confirm_token` fallback is a second step, not proof of a human.
+- **Web pages calling the local API:** The HTTP API requires a bearer token and sends no CORS headers.
+- **DNS rebinding:** Requests with a `Host` header other than `127.0.0.1` or `localhost` are rejected.
+- **Malicious pages posing as the extension:** The WebSocket server accepts only `moz-extension://` origins (plus explicit `chrome-extension://` IDs listed in `KITSUNE_CHROME_EXTENSION_IDS`, unset by default; see [Chrome build](development.md#chrome-build-proof-of-concept)).
 
-Approvals, user-tab protection and `browser_set_policy` are checks, not a sandbox: local programs
-with the token are not restricted.
+## What Kitsune does not protect against
 
-What you set in the extension (the tools that need approval, **Sites agents may not open**, Pause,
-your decisions on site helpers) is kept in the extension's storage. Agent JavaScript on the
-developer build runs in the extension's content script, so Kitsune removes the storage API from
-there before agent code runs, and none of the extension's own pages or files loads in a frame,
-where that code could reach the API again or press the options' buttons: it cannot read or change
-these settings. A browser that does not let the API be removed gets no agent JavaScript
-(`not_supported`). Local Python is not covered: a `browser_run_python` script can reach the browser
-profile's files, like any local program.
+Approvals, user-tab protection, and `browser_set_policy` are **guardrails, not a sandbox**.
 
-**Recommended:** use a separate browser profile with only the accounts the agent needs (no
-banking, mail or work SSO), require approval for actions you want to see first, and treat saved
-sessions, screenshots and logs as sensitive. Never paste real secrets into bug reports.
+### Prompt injection and local execution
 
-Report a way around a protection privately, as the
-[security policy](https://github.com/junyeong-nero/kitsune/security/policy) describes, not in a
-public issue.
+- **Prompt injection:** Any web page can contain hidden instructions targeting your agent, and the agent acts with every account signed into that browser profile.
+- **Local processes:** Any process running as your OS user can read `~/.kitsune/token` and call the bridge API directly.
+- **Python scripting (`browser_run_python`):** Enabled by default, this executes local Python with full host file, network, and environment access—code can bypass the browser API entirely. Require approval for it in extension options, or set `KITSUNE_SCRIPTING=0` for clients you do not trust with local execution.
+- **Site helpers (`KITSUNE_HELPERS=1`, off by default):** When enabled, scripts load Python modules from `~/.kitsune/helpers/` ([Site helpers](python-api.md#site-helpers)) with the same trust as scripts, without displaying the helper's source in the tool call. Because a page could persuade an agent to write persistent code there, each helper file (and its notes) requires your explicit approval in the toolbar popup—and re-approval after any edit. Kitsune does not audit the code: read the file before approving, or leave helpers disabled. *(Deleting a file stops it from loading; click **Decline** in the popup to dismiss its card. As with all checks, this is not a sandbox: local Python can `exec` any file directly.)*
+
+### Sensitive data and sign-ins
+
+- **Sensitive page fields:** Read tools heuristically redact passwords, OTPs, card numbers, secret-named, masked, and autofilled fields ([Sensitive-field redaction](api-reference.md#sensitive-field-redaction)), but detection is not exhaustive, and `browser_evaluate` (developer build) can read anything the page can.
+- **Typed text & transcripts:** The [audit log](api-reference.md#audit-log) redacts typed text and stored secrets, but the web page and your MCP client's chat transcript still receive values typed by the agent.
+- **Terminal sign-in (`kitsune login`):** Keeps credentials out of tool results, chat transcripts, audit logs, and bridge logs by filling them directly on the origin you confirm ([Terminal sign-in](api-reference.md#terminal-sign-in)). It does **not** protect against:
+    - a phishing or lookalike site (always verify the site name shown in your terminal before confirming);
+    - an agent running `browser_evaluate` on the developer build;
+    - your username/ID appearing in screenshots or echoed back by the site after a failed login (only the password is masked);
+    - another local process with the bridge token sending a fill command.
+
+### Browser state and actions
+
+- **Cookies, storage, sessions, and clipboard:** Require your approval by default—only waive approval for agents you trust with your accounts.
+- **Action-triggered downloads:** Action results report newly started downloads (`id`, filename, and state; never directory or URL, and filename is omitted in ask mode). Because browser download IDs increment monotonically, a gap between IDs can indicate other downloads occurred ([Downloads an action starts](api-reference.md#downloads-an-action-starts)).
+- **History and bookmarks:** Disabled until opted in via Kitsune's options. Lookups default to 30 days, redact token-like URL parameters, and are logged ([History and bookmarks](api-reference.md#history-and-bookmarks)).
+- **Authenticated actions:** MCP tool annotations are advisory hints only. Use [tool approvals](your-tabs.md#tools-that-need-your-approval) and [ask-before-act](your-tabs.md#ask-before-act) to hold sensitive actions. Elicitation prompts bypass the agent; the `confirm_token` fallback is a second step, not cryptographic proof of human approval.
+
+### Extension settings isolation
+
+Settings stored inside the extension—required tool approvals, **Sites agents may not open**, Pause,
+and site helper decisions—live in extension storage. On the developer build, Kitsune removes the
+storage API from the content-script context before executing agent JavaScript, and blocks extension
+pages from loading in frames so agent JS cannot tamper with settings (if a browser prevents removing
+the API, agent JS returns `not_supported`). Local Python (`browser_run_python`) is outside this
+boundary and can read or modify browser profile files like any local process.
+
+!!! info "Reporting security issues"
+    If you find a way to bypass one of Kitsune's protections, report it privately following the
+    [security policy](https://github.com/junyeong-nero/kitsune/security/policy)—do not open a public issue.
 
 ## Navigation domains
 
-`KITSUNE_ALLOWED_DOMAINS` and `KITSUNE_DENIED_DOMAINS` limit where agent tabs go. Set them,
-comma-separated, in the MCP client's environment, which the bridge inherits, then run
-`kitsune-bridge stop` so the next start reads them:
+Restrict which websites agent tabs are allowed to load using environment variables, extension
+options, or both.
+
+### Configuring lists
+
+**Via environment variables (bridge-wide):** Set comma-separated domains in your MCP client
+environment, then run `kitsune-bridge stop` so the bridge restarts with them:
 
 ```bash
 KITSUNE_ALLOWED_DOMAINS=shop-a.example,shop-b.example
 KITSUNE_DENIED_DOMAINS=bank.example
 ```
 
-An entry matches a host that is the entry or ends in `.` and the entry: `example.com` covers
-`docs.example.com`. IP addresses match the same way, so `0.1` covers `127.0.0.1`; write the whole
-address. A denied domain wins. An empty allowed list allows every domain but the denied ones. An
-invalid value stops the bridge at startup with the variable's name.
+**Via extension options (denied list, instant):** Open `about:addons` → Kitsune → **Options** →
+**Sites agents may not open** (one domain per line). Changes take effect immediately without a
+restart, persist in the browser profile even while disconnected, and combine with the bridge's
+environment lists. *(The options page shows the bridge's lists as read-only and cannot widen them;
+the allowed list is environment-only.)*
 
-You can also deny sites in the browser: about:addons → Kitsune → Options, **Sites agents may not
-open**, one domain per line, matched the same way. Saving applies the list at once, with no
-restart, and removing an entry lifts it at once. The list is kept in that browser profile, across
-restarts, and applies while no bridge is connected. An invalid entry is named and nothing is
-saved. These sites are denied besides the environment's; the page shows the bridge's lists but
-cannot change them, so nothing there widens a limit. The allowed list is set in the environment
-only.
+**Matching rules:**
 
-The limit applies to top-level `http(s)` loads in the agent's tabs, and in your tabs while you have
-handed them over. `browser_tabs` new, `browser_navigate` and duplicating a tab to or of another
-domain are refused before anything is sent. Every other load is cancelled by the extension before
-its request leaves the browser: a link click, a form post, a server redirect, a script that changes
-`location`, a popup an agent tab opens. Nothing loads, and the tab stays on its page. A back or
-forward step that the browser serves from its page cache sends no request: when the agent's
-`browser_navigate_back` lands on another domain, Kitsune steps the other way again and the call
-fails.
+- Each entry matches an exact host or any subdomain (`.` + entry): `example.com` covers `docs.example.com`.
+- IP addresses follow the same suffix rule (`0.1` would match `127.0.0.1`), so always write full IP addresses.
+- **Deny wins** over allow. An empty allowed list permits everything except denied domains.
+- Invalid entries fail startup (environment) or reject saving (extension options) and name the bad entry.
 
-The agent sees `domain_not_allowed` (`retryable: false`), with `state.url`, `state.allowedDomains`
-and `state.deniedDomains`. A load cancelled while a call that can start one ran fails that call,
-such as the click on the link or JavaScript that sets `location`. Any other, such as a timed
-redirect, comes as a `warning` with the same fields on the call that ran meanwhile or the next call
-to that tab (a `browser_run_python` result lists them in `navigation_warnings`, each with its
-`operation` index, since a read such as `tab.text()` returns only its value); after a [terminal sign-in](api-reference.md#terminal-sign-in), whose result goes to
-your terminal, the agent's next call to that tab carries it. A blocked popup stays open
-as an empty agent tab; close it by `state.tabId`. `browser_status` and `browser_get_policy` show
-the lists in force, the options' sites among the denied domains.
-`browser_set_policy(allowed_domains=..., denied_domains=...)` can only tighten them: add denied
-domains, or narrow the allowed list. Anything else fails with `policy_locked`; only you widen
-them, in the options or through the environment. A domain an agent added stays until the bridge
-restarts.
+### How enforcement works
 
-It limits where the agent goes, not every request a page makes:
+Domain limits apply to top-level `http(s)` loads in agent tabs and handed-over user tabs:
 
-- Your own tabs are not limited, and pages you open load as usual.
-- Images, scripts, frames, fetches, WebSockets and beacons of an allowed page reach any domain.
-  An allowed page can still send data elsewhere.
-- `about:`, `data:`, `file:` and extension pages are not limited.
-- Downloads, cookies and other tools that take a URL without loading it are not limited.
-- With `KITSUNE_USER_TABS=writable`, explicit URLs to your tabs (`browser_navigate`, a duplicate)
-  are refused, but back, forward and reload of your tabs, and what those pages load afterwards, are
-  not checked.
-- Tabs the agent opened before the bridge started with the lists are limited once the extension
-  connects. The lists stay in the extension until the next bridge connects.
-- Pages already open when the lists arrive or narrow are not unloaded. A back or forward step a
-  page starts itself (`history.back()`) and the page cache serves is not checked.
-- The [Chrome build](development.md#chrome-build-proof-of-concept) cannot cancel loads: only
-  explicit navigations are refused.
+- **Blocked before sending:** `browser_tabs` `new`, `browser_navigate`, and tab duplication to/from a disallowed domain are refused upfront.
+- **Cancelled in-flight:** Link clicks, form posts, server redirects, JS `location` changes, and popups opened by agent tabs are cancelled by the extension before any request leaves the browser.
+- **Back/forward cache:** If `browser_navigate_back` lands on a disallowed page from cache, Kitsune immediately steps back and fails the call.
+
+When blocked, the agent receives `domain_not_allowed` (`retryable: false`) along with `state.url`,
+`state.allowedDomains`, and `state.deniedDomains`:
+
+- If a navigation-capable action triggered the block, that call fails directly.
+- Asynchronous blocks (e.g. a timed redirect, or a redirect after [terminal sign-in](api-reference.md#terminal-sign-in)) attach a `warning` to the active or next call on that tab—or appear in `navigation_warnings` (with `operation` index) in `browser_run_python`.
+- A blocked popup remains open as an empty agent tab (close it with `state.tabId`).
+- `browser_status` and `browser_get_policy` display the active lists. `browser_set_policy(allowed_domains=..., denied_domains=...)` can only **tighten** them (adding denied domains or narrowing allowed ones); widening fails with `policy_locked`. Agent-added restrictions last until the bridge restarts.
+
+### Scope limits
+
+Navigation domains govern where agent tabs navigate—not every network request a page can make:
+
+- Your own tabs are unrestricted.
+- Subresources on an allowed page (images, scripts, frames, `fetch`, WebSockets, beacons) can still contact any domain.
+- `about:`, `data:`, `file:`, and extension URLs are not filtered.
+- Tools that accept a URL without loading a tab (downloads, cookies, etc.) are not filtered.
+- With `KITSUNE_USER_TABS=writable`, explicit navigations/duplicates on your tabs are checked, but back/forward/reload and subsequent page-initiated loads on your tabs are not.
+- Already-open pages are not unloaded when lists tighten, and page-initiated `history.back()` served from bfcache is not checked.
+- Tabs opened before the bridge starts with domain lists become restricted as soon as the extension connects; the lists remain cached in the extension until the next bridge connects.
+- The [Chrome build](development.md#chrome-build-proof-of-concept) cannot cancel in-flight loads—only explicit navigations are refused.
