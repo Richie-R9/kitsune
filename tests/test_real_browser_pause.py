@@ -11,6 +11,7 @@ with user_tab_read_only whenever the pause does not (tests/test_pause.py mocks t
 import asyncio
 from http.server import BaseHTTPRequestHandler
 import json
+from pathlib import Path
 import time
 from unittest.mock import patch
 
@@ -165,9 +166,13 @@ class RealBrowserPauseTests(_PauseSuite):
         self.assertEqual(self.toolbar(), {"badge": "||", "title": "Kitsune (paused)"})
         self.assertIs(self.call("/api/status")["paused"], True)
 
-        # Reads are refused by the extension, writes and OS input at the bridge's admission.
+        # Reads are refused by the extension; writes, OS input, containers, keep-alive pings and a
+        # page text the cache could answer at the bridge's admission.
         for path, body, status in (
-            ("/api/snapshot", {"tabId": tab}, 200), ("/api/page-text", {"tabId": tab}, 200), ("/api/tabs", None, 200),
+            ("/api/snapshot", {"tabId": tab}, 200), ("/api/page-text", {"tabId": tab}, 403), ("/api/tabs", None, 200),
+            ("/api/batch", {"tabId": tab, "commands": [{"action": "click", "selector": "#act"},
+                                                     {"action": "snapshot"}]}, 403),
+            ("/api/keep-alive", {"tabIds": [tab], "intervalSeconds": 10}, 403),
             ("/api/screenshot", {"tabId": tab}, 500), ("/api/query", {"tabId": tab, "selector": "button"}, 403),
             ("/api/click", {"tabId": tab, "selector": "#act"}, 403),
             ("/api/new-tab", {"url": self.site.origin + "/second"}, 403),
@@ -181,10 +186,6 @@ class RealBrowserPauseTests(_PauseSuite):
                 code, result = self.request(path, body)
                 self.assertEqual(code, status, result)
                 self.assert_refused(result)
-        batch = self.call("/api/batch", {"tabId": tab, "commands": [
-            {"action": "click", "selector": "#act"}, {"action": "snapshot"}]})
-        for result in batch["results"]:
-            self.assert_refused(result)
         self.assertEqual(self.titles(), ["pause page"], "nothing reached the page, opened a tab or closed one")
 
         # No agent-callable path lifts it: not the policy API, not a route.
@@ -279,7 +280,7 @@ class RealBrowserPauseTests(_PauseSuite):
                         self.assert_refused(result)
                 error, batch = await self.tool(session, "browser_tools_call", {"name": "browser_batch", "arguments": {
                     "tab_id": tab_id, "commands": [{"action": "click", "selector": "#act"}]}})
-                self.assert_refused(batch["results"][0])
+                self.assert_refused(batch)
                 # browser_set_policy is no way out.
                 error, policy = await self.tool(session, "browser_tools_call", {
                     "name": "browser_set_policy", "arguments": {"readonly": False, "ask": False}})
@@ -322,10 +323,14 @@ class RealBrowserPauseTests(_PauseSuite):
                 self.assertEqual((operations[0]["route"], operations[0]["status"]), ("/api/click", "ok"), operations)
                 self.assertEqual((operations[-1]["route"], operations[-1]["status"]), ("/api/page-info", "failed"),
                                  operations)
-                # A script started while paused stops at its first operation.
-                error, refused = await self.tool(session, "browser_run_python", {"code": "result = tab.text()"})
+                # A script called while paused does not start: its local Python would run although every
+                # browser call is refused. Here the session has a current tab and the script calls nothing.
+                probe = Path(self.bridge.home, "paused-script-ran")
+                error, refused = await self.tool(session, "browser_run_python",
+                                                 {"code": f"open({str(probe)!r}, 'w').close()\nresult = 'ran'"})
                 self.assertTrue(error, refused)
-                self.assert_refused(refused["failed_operation"])
+                self.assert_refused(refused)
+                self.assertFalse(probe.exists(), "the script's Python ran while paused")
                 self.assertEqual(self.titles(), ["acted:1"], "completed work is not replayed, nothing else ran")
                 await asyncio.to_thread(self.set_paused, False)
                 error, done = await self.tool(session, "browser_run_python", {"code": "result = tab.info()['title']"})

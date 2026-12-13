@@ -2045,7 +2045,9 @@ async def _trusted_keys(params, units, post_unit):
             return prepared
         for unit in units:
             if refusal := _paused_error():  # the user paused while it typed (#762)
-                return {**refusal, "state": {**refusal["state"], "keysSent": sent}}
+                return {**refusal, "error": f"Paused by the user while typing; {sent} of {len(units)} keys were sent, "
+                                           "nothing more was typed",
+                        "state": {**refusal["state"], "keysSent": sent}}
             if not front or await asyncio.to_thread(frontmost) != front:
                 return _trusted_key_stopped("not_frontmost", sent, "Another app or window came to the front; nothing "
                                             "more was typed. Ask the user to leave the browser in front, then retry.")
@@ -2302,8 +2304,8 @@ def _normalize_window_target(action, params):
 
 def _check_policy(action, params):
     """Return error dict if action/url violates current policy, else None."""
-    # Pause (#762). requestTab goes on to the extension, which refuses a new request and takes the
-    # answer to one the user already has.
+    # Pause (#762). requestTab goes on to the extension, which refuses a new request and an approval
+    # by token, and takes the MCP server's wait for, or decline of, one the user already has.
     if action != "requestTab" and (refused := _paused_error()):
         return refused
     if invalid := _normalize_tab_target(params) or _normalize_window_target(action, params):
@@ -2345,6 +2347,12 @@ def _paused_error():
         return None
     return _action_error("Kitsune is paused by the user; nothing was done", "paused_by_user", retryable=False,
                          hint=PAUSED_HINT, paused=True)
+
+
+# Routes that start agent work without one admitted action: a container whose steps would each be
+# refused inside a 200 reply, keep-alive pings, a tab pool, and a page text the cache would answer.
+PAUSED_ROUTES = frozenset({"/api/batch", "/api/workflow", "/api/retry", "/api/broadcast", "/api/keep-alive",
+                           "/api/tab-pool", "/api/pool-acquire", "/api/page-text"})
 
 
 # ── History and bookmark lookup (#140, docs/api-reference.md#history-and-bookmarks) ──
@@ -5925,6 +5933,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self.refuse(403, _tool_approval_error(tool))
                 return
             handler = routes.get(path)
+            if handler and path in PAUSED_ROUTES and (paused := _paused_error()):
+                self.refuse(403, paused)
+                return
             if handler:
                 handler()
                 self.drain_body()  # the body of a handler that answered without reading it

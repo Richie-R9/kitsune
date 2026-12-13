@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, patch
 from kitsune import bridge, playwright_tools, script_runner, server, tools
 
 from test_bridge_security import Bridge, _request
+from test_elicitation_approval import ElicitationTestCase, FakeExtension
 from test_history_lookup import HistoryExtension
 from test_script_runner import Client
 from test_trusted_keys import POINT, Extension
@@ -86,13 +87,21 @@ class OwnedBridgePauseTests(unittest.TestCase):
                            ("/api/js", {"tabId": 5, "code": "1"}), ("/api/reload-extension", {})):
             with self.subTest(path=path):
                 assert_refused(self, self.call(path, body, status=403))
-        # Every step of a container is refused too, a sleep included.
-        batch = self.call("/api/batch", {"tabId": 5, "commands": [
-            {"action": "click", "ref": "e1"}, {"action": "sleep", "ms": 60000}, {"action": "snapshot"}]})
-        for result in batch["results"]:
-            assert_refused(self, result)
-        self.assertEqual([step["status"] for step in batch["progress"]], ["failed"] * 3, "nothing ran: not unknown")
+        # A container, keep-alive pings, a tab pool and a cached page text are refused as a whole, so a
+        # script stops there too instead of reading refusals inside a 200 reply.
+        commands = [{"action": "click", "ref": "e1"}, {"action": "sleep", "ms": 60000}, {"action": "snapshot"}]
+        for path, body in (("/api/batch", {"tabId": 5, "commands": commands}),
+                           ("/api/workflow", {"name": "x", "tabId": 5}),
+                           ("/api/retry", {"tabId": 5, "command": commands[0]}),
+                           ("/api/broadcast", {"tabIds": [5], "command": commands[0]}),
+                           ("/api/keep-alive", {"tabIds": [5], "intervalSeconds": 10}),
+                           ("/api/tab-pool", {"size": 2}), ("/api/pool-acquire", {}),
+                           ("/api/page-text", {"tabId": 5})):
+            with self.subTest(path=path):
+                assert_refused(self, self.call(path, body, status=403))
         self.assertEqual(self.extension.sent(), [])
+        # Stopping keep-alive pings is no agent work.
+        self.assertIn("stopped", json.dumps(self.call("/api/keep-alive-stop", {})))
         # The bridge's own reads still answer.
         self.assertIs(self.call("/api/health")["extension_connected"], True)
         self.assertIn("entries", self.call("/api/audit", {"limit": 5}))
@@ -168,7 +177,7 @@ class PausedAdmissionTests(Paused):
                                ("fillCredentials", {"tabId": 5}), ("cookies", {"op": "get"})):
             with self.subTest(action=action):
                 assert_refused(self, bridge._check_policy(action, params))
-        # A pending handoff's answer goes on to the extension, which also refuses a new request.
+        # A handoff request goes on to the extension, which decides (tests/pause.cjs).
         self.assertIsNone(bridge._check_policy("requestTab", {"tabId": 5}))
         self.resume()
         self.assertIsNone(bridge._check_policy("click", {"tabId": 5}))
@@ -251,6 +260,8 @@ class PausedOsInputTests(Paused):
         self.assertEqual([call.args[0] for call in self.os["_mac_post_char"].call_args_list], ["a", "b"])
         self.assertEqual((result["code"], result["retryable"], result["state"]),
                          ("paused_by_user", False, {"paused": True, "keysSent": 2}))
+        # What happened: two keys reached the page, so "nothing was done" would be wrong.
+        self.assertEqual(result["error"], "Paused by the user while typing; 2 of 4 keys were sent, nothing more was typed")
         self.assertEqual(self.actions()[-1], "restoreActiveTab")
 
 
@@ -316,21 +327,80 @@ class PausedScriptTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("run only the remaining work in a new script", result["hint"])
                 self.assertNotIn("Inspect the page", result["hint"])
 
-    async def test_a_script_without_a_tab_is_refused_before_it_starts(self):
-        # Without an MCP selection the server lists the tabs for the script's tab; paused, that read
-        # is refused, and the script would only find tab None.
+    async def test_a_script_does_not_start_while_paused(self):
+        # Its local Python would run although every browser call is refused: with or without a
+        # current tab, and also when it makes no browser call at all.
         calls = []
 
         def request(method, route, **kwargs):
             calls.append(route)
-            return dict(EXTENSION_REFUSAL)
+            return {"status": "running", "paused": True} if route == "/api/status" else dict(EXTENSION_REFUSAL)
 
-        with patch.object(playwright_tools, "_current_tab", None), \
-                patch.object(server._client, "request", side_effect=request):
-            result = await server.browser_run_python("result = tab.text()")
+        for current, code in ((None, "result = tab.text()"), (7, "open('/nonexistent/x', 'w')")):
+            with self.subTest(current=current), patch.object(playwright_tools, "_current_tab", current), \
+                    patch.object(server._client, "request", side_effect=request), \
+                    patch.object(script_runner, "run_python", new_callable=AsyncMock) as run:
+                calls.clear()
+                result = await server.browser_run_python(code)
+            self.assertTrue(result.isError)
+            assert_refused(self, json.loads(result.content[0].text))
+            self.assertEqual(calls, ["/api/status", "/api/tabs"])
+            run.assert_not_called()
+
+    async def test_a_script_starts_as_before_when_not_paused(self):
+        calls = []
+
+        def request(method, route, **kwargs):
+            calls.append(route)
+            return {"status": "running"} if route == "/api/status" else {"tabs": []}
+
+        with patch.object(playwright_tools, "_current_tab", 7), patch.object(server, "HELPERS_DIRECTORY", None), \
+                patch.object(server._client, "request", side_effect=request), \
+                patch.object(script_runner, "run_python", new_callable=AsyncMock, return_value={"ok": True}) as run:
+            await server.browser_run_python("result = 1")
+        self.assertEqual(calls, ["/api/status"], "one bridge-only read, nothing sent to the browser")
+        run.assert_awaited_once()
+
+
+class _PausableFake(FakeExtension):
+    paused = False
+
+    async def __call__(self, action, params=None, timeout=30):
+        if self.paused and action != "checkTabWrite":
+            return dict(EXTENSION_REFUSAL)
+        return await super().__call__(action, params, timeout)
+
+
+class PausedResumeTests(ElicitationTestCase):
+    ask = True
+
+    def setUp(self):
+        super().setUp()
+        self.extension = _PausableFake()
+        for patcher in (patch.dict(server._direct_checkpoints, clear=True), patch.dict(bridge.extension_info)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_held_call_resumed_while_paused_keeps_its_checkpoint(self):
+        # The rerun would be refused and the checkpoint gone: after the pause the same call and token
+        # would answer checkpoint_not_found.
+        self.extension.url = "https://example.test/form"
+        result, held = self.call("browser_recover", {"action": "tool", "name": "browser_click",
+                                                     "arguments": {"target": "#send"}})
+        self.assertEqual((held["code"], held["state"]["reason"]), ("needs_user", "approval"))
+        resume = {"action": "resume", "call": held["call"], "resume_token": held["resume_token"]}
+        bridge.extension_info["paused"] = self.extension.paused = True
+        result, refused = self.call("browser_recover", resume)
         self.assertTrue(result.isError)
-        assert_refused(self, json.loads(result.content[0].text))
-        self.assertEqual(calls, ["/api/tabs"], "the script did not run")
+        assert_refused(self, refused)
+        self.assertIn(held["call"], server._direct_checkpoints)
+        self.assertEqual(self.extension.actions("click"), [])
+        bridge.extension_info["paused"] = self.extension.paused = False
+        with patch.dict(bridge._policy, {"ask": False}):
+            result, done = self.call("browser_recover", resume)
+        self.assertFalse(result.isError, done)
+        self.assertEqual(len(self.extension.actions("click")), 1)
+        self.assertEqual(server._direct_checkpoints, {})
 
 
 if __name__ == "__main__":

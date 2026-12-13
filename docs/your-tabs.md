@@ -22,16 +22,24 @@ local program with the bridge token reaches the bridge directly. See [Security](
 
 - Every command is refused with `paused_by_user`: reads, writes, new tabs, scripts, batches and
   real mouse or keyboard input. The agent is told to tell you and wait, not to retry or work
-  around it. A script stops at its next browser call; what it already did stays done.
+  around it. A script that is running stops at its next browser call, and what it already did
+  stays done; a new script does not start, so its local Python does not run either.
 - The toolbar button shows `||` and the title **Kitsune (paused)**. With requests waiting for you
-  it keeps their count, on an amber badge.
+  it keeps their count, on an amber badge. The [Chrome build](development.md#chrome-build-proof-of-concept)
+  shows neither.
 - Only the switch resumes. No tool, bridge route or `browser_set_policy` field changes it, and it
   stays on across an extension reload and a browser restart.
 - The popup keeps working: **Close agent tabs**, approvals, handoffs and **Take back**. A request
   that was waiting for you stays, and what you approve while paused is still refused until you
-  resume. Idle agent tabs are still closed.
+  resume. A handoff the agent would approve itself with its `confirm_token` waits too. Idle agent
+  tabs are still closed.
 - `kitsune login <code>` is refused too, before you type anything; the code is not used up.
 - A command that was already running finishes. `browser_status` answers, with `paused: true`.
+
+It stops Kitsune's commands, not what an agent already set up: timers a page's own scripts run,
+request intercepts, dialog policies and keep-alive pings started before the pause go on. The pause
+belongs to this browser profile; another browser with Kitsune that connects to the bridge is not
+paused.
 
 ## Protecting your tabs
 

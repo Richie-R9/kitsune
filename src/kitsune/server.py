@@ -611,6 +611,9 @@ class KitsuneMCP(FastMCP):
                       "make that tab current again (browser_tabs select), then resume, or call the tool again "
                       "for this tab."),
                 state={"call": call, "tabId": checkpoint["tabId"], "currentTab": playwright_tools._current_tab})
+        # #762: paused, the rerun would be refused and its checkpoint lost; it stays for after the pause.
+        if paused := await anyio.to_thread.run_sync(_paused_refusal):
+            return CallToolResult(content=[_compact_json(paused)], isError=True)
         del _direct_checkpoints[call]  # claimed while it runs, like a container's
         wait = resume_wait_seconds(parsed.wait)
         session = self.session()
@@ -1646,15 +1649,26 @@ async def browser_recover(
     return CallToolResult(content=list(result[0] if isinstance(result, tuple) else result))
 
 
-def _viewed_tab_id() -> int | dict | None:
-    """The one tab the user views, for a script's tab without an MCP selection; None if unclear. The
-    refusal itself while the user has Kitsune paused (#762): the script would only find tab None."""
+def _paused_refusal() -> dict | None:
+    """The refusal of a command while the user has Kitsune paused (#762), else None. The bridge's
+    status says whether; the refusal is the one a read gets, asked for only then. A script does not
+    start on it: its local Python would run although every browser call is refused."""
+    try:
+        status = _client.request("GET", "/api/status", start_bridge=False, timeout=5)
+        if not isinstance(status, dict) or status.get("paused") is not True:
+            return None
+        refusal = _client.request("GET", "/api/tabs", start_bridge=False, timeout=5)
+    except Exception:  # no bridge yet, or it stopped: nothing is paused
+        return None
+    return refusal if isinstance(refusal, dict) and refusal.get("code") == "paused_by_user" else None
+
+
+def _viewed_tab_id() -> int | None:
+    """The one tab the user views, for a script's tab without an MCP selection; None if unclear."""
     try:
         listed = _client.request("GET", "/api/tabs", start_bridge=False, timeout=5)
     except Exception:  # the script then reports tab None, as before
         return None
-    if isinstance(listed, dict) and listed.get("code") == "paused_by_user":
-        return listed
     active = [tab.get("id") for tab in (listed or {}).get("tabs") or [] if tab.get("active")]
     return active[0] if len(active) == 1 and type(active[0]) is int else None
 
@@ -1707,11 +1721,11 @@ async def browser_run_python(
         refused = await mcp.tool_approval(tool, {"via": "browser_run_python"})
         return True if refused is None else refused
 
+    if paused := await anyio.to_thread.run_sync(_paused_refusal):
+        return CallToolResult(content=[_compact_json(paused)], isError=True)
     tab_id = playwright_tools._current_tab
     if tab_id is None:
         tab_id = await anyio.to_thread.run_sync(_viewed_tab_id)
-        if isinstance(tab_id, dict):  # paused by the user (#762): the script does not start
-            return CallToolResult(content=[_compact_json(tab_id)], isError=True)
     # #682: the rendering state of direct navigates and new tabs reaches the next script that starts.
     used_tabs = {tab_id} if tab_id is not None else set()
     result = await run_python(code, _client, timeout=timeout, tab_id=tab_id, approve=approve,

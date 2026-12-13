@@ -1763,8 +1763,11 @@ const pausedLoaded = (async () => {
 function pausedError(command) {
   if (!paused || PAUSE_EXEMPT_ACTIONS.has(command.action)) return null;
   // The answer to an approval or handoff request the user already has still arrives; what it
-  // allows is refused like any other command until they resume.
-  if (['requestTab', 'toolApproval'].includes(command.action) && command.confirmToken) return null;
+  // allows is refused like any other command until they resume. For a handoff that is the MCP
+  // server's wait for the popup's answer, or its decline. The token alone approves a handoff, and
+  // an agent may hold it: that repeat is refused, and the request stays until its time runs out.
+  if (command.confirmToken && (command.action === 'toolApproval' ||
+      (command.action === 'requestTab' && (command.wait === true || command.decision != null)))) return null;
   return { error: 'Kitsune is paused by the user; nothing was done', code: 'paused_by_user', retryable: false,
     hint: PAUSED_HINT, state: { paused: true } };
 }

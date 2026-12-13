@@ -187,6 +187,21 @@ function start(store) {
     send: command => context.handleCommand(command).then(result => JSON.parse(JSON.stringify(result))) };
 }
 
+// The token alone approves a handoff, and an agent whose client has no prompt holds it.
+async function testAHandoffTokenDoesNotApproveWhilePaused() {
+  const h = paused();
+  const session = { ownerId: 'agent', sessionId: 'session-a', clientName: 'Client A' };
+  await h.send({ action: 'openHandoffSession', ...session });
+  const handoff = extra => h.send({ action: 'requestTab', ...session, tabId: 2, reason: 'Work here', ...extra });
+  const token = (await handoff({ together: true })).state.confirmToken;
+  await h.pause(true);
+  refused(await handoff({ confirmToken: token }));
+  refused(await h.send({ action: 'click', tabId: 2, selector: '#go', ...session }));
+  await h.pause(false);
+  assert.deepEqual(await handoff({ confirmToken: token }), { ok: true, tabId: 2, owned: true },
+    'the request stayed: the same token approves once the user resumed');
+}
+
 async function testTheStateSurvivesAReloadAndABrowserRestart() {
   const profile = {};
   const first = start(profile);
@@ -282,6 +297,7 @@ async function testThePopupSwitch() {
   await testEveryAgentCommandIsRefusedUntilThePopupResumes();
   await testHousekeepingAndThePopupGoOnWhilePaused();
   await testPendingRequestsStayAndNewOnesAreRefused();
+  await testAHandoffTokenDoesNotApproveWhilePaused();
   await testTheStateSurvivesAReloadAndABrowserRestart();
   await testThePopupSwitch();
   console.log('pause: ok');
