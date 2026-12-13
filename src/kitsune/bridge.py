@@ -6787,6 +6787,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         _policy.update(history)
         _policy.update(navigation)
         if navigation:
+            # The options' list is set on the event loop: an entry saved since the check above stays in force.
+            _policy["deniedDomains"] = _policy["deniedDomains"] + [
+                d for d in _options_denied_domains if d not in _policy["deniedDomains"]]
             self.run_async(_publish_navigation_domains())
         _raise_history_url_floor(body)
         if "ask" in body: _policy["ask"] = body["ask"]
