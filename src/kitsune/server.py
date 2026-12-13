@@ -1186,16 +1186,22 @@ def _request_message(state: dict, one_step: bool = False) -> str:
     return "\n".join(lines + [f"{done} tells the agent you did it; {cannot} tells it you could not."])
 
 
-def _user_done(state: dict, via: str, submitted: bool = True) -> dict:
+def _user_done(state: dict, via: str, submitted: bool = True, stayed: bool = False) -> dict:
     """browser_ask_user's result once the user is done: they answered Done in the prompt (via
     "elicitation"), what it asked for is gone from the tab (via "page"), or they typed the sign-in in a
-    terminal (via "credentials", #717; submitted false when the page had no form to submit)."""
+    terminal (via "credentials", #717; submitted false when the page had no form to submit; stayed true
+    when the page stayed on the sign-in URL with another input such as a site security check, #741)."""
+    hint = ("The sign-in was submitted, but the page stayed on the sign-in URL with another input "
+            "(such as a site security check). Check the page (browser_snapshot) and ask the user "
+            "to complete it in the browser if needed." if stayed else
+            "Check the page (browser_snapshot) before going on." if submitted else
+            "The sign-in fields are filled but not submitted: press the page's sign-in button, then "
+            "check the page (browser_snapshot).")
     return {"ok": True, "answer": "done", "via": via, "reason": state.get("detail"),
             **({"tabId": state["tabId"]} if "tabId" in state else {}),
             **({} if submitted else {"submitted": False}),
-            "hint": "Check the page (browser_snapshot) before going on." if submitted else
-                    "The sign-in fields are filled but not submitted: press the page's sign-in button, then "
-                    "check the page (browser_snapshot)."}
+            **({"stayed": True} if stayed else {}),
+            "hint": hint}
 
 
 def _request_ended(held: dict, ended: dict) -> CallToolResult:
@@ -1228,7 +1234,8 @@ def _hint_gone(reason: str):
                              timeout=10)
         credential = result.get("credential") or {}
         if credential.get("status") == "done":
-            return {"via": "credentials", "submitted": credential.get("submitted") is not False}
+            return {"via": "credentials", "submitted": credential.get("submitted") is not False,
+                    **({"stayed": True} if credential.get("stayed") else {})}
         if credential.get("status") == "declined":
             return {"via": "declined"}
         if credential.get("status") == "started":  # between two pages of the sign-in: not done yet

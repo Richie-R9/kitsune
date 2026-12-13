@@ -43,7 +43,7 @@ def _report(result: dict) -> None:
         print(result["hint"], file=sys.stderr)
 
 
-def main(code: str) -> int:
+def main(code: str, trusted: bool = False) -> int:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("kitsune login reads the sign-in you type in a terminal; it takes none from a pipe or a file.",
               file=sys.stderr)
@@ -90,13 +90,14 @@ def main(code: str) -> int:
                 print("Nothing entered. Nothing was typed into the page.")
                 return 1
             print("Filling the page and waiting for its answer...")
-            result = post("fill", values=values)
+            result = post("fill", values=values, **({"trusted": True} if trusted else {}))
             values.clear()
             if failed(result):
                 _report(result)
                 return 1
             if result.get("trusted"):
-                print("The page ignored a filled value, so Kitsune typed it with this machine's keyboard.")
+                print("Typed with this machine's keyboard." if trusted else
+                      "The page ignored a filled value, so Kitsune typed it with this machine's keyboard.")
             fields = result.get("next")
             if fields:
                 print(f"Submitted. The page now asks for: {', '.join(LABELS[kind] for kind in fields)}.")
@@ -109,6 +110,9 @@ def main(code: str) -> int:
     elif result.get("moved"):
         print(f"Submitted. The tab went on to {_shown(result['moved'])}, which this code does not sign in to. "
               "Ask the agent for a new code if it needs one.")
+    elif result.get("stayed"):
+        print("Submitted, but the page stayed on the sign-in URL with another input "
+              "(such as a site security check). Finish it in the browser.")
     elif result["submitted"]:
         print("Submitted. The page shows no sign-in form now. The agent checks the page and goes on.")
     else:

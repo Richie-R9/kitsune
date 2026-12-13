@@ -69,7 +69,12 @@ PAGES = {
                 + "<input maxlength=1 size=1>" * 5 + "<input type=hidden name=code><button>Verify</button></form>"
                 "<script>document.forms[0].addEventListener('submit', () => { document.forms[0].code.value = "
                 "[...document.querySelectorAll('[maxlength]')].map(box => box.value).join(''); })</script>"),
+    # #741: a sign-in whose POST stays on the same URL and shows a site-owned security question.
+    "/challenge": ("<form method=post><input name=id placeholder=ID><input type=password name=pw>"
+                   "<button>Sign in</button></form>"),
 }
+CHALLENGE_PAGE = ("<h1>Additional security verification</h1>"
+                  "<form method=post action=/home><input name=answer type=text><button>Confirm</button></form>")
 
 
 # Reads the toolbar popup's sign-in cards and optionally clicks the button of the one with a command.
@@ -115,6 +120,15 @@ def _site():
             path = self.path.split("?")[0]
             form = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
             self.posts.append((path, dict(parse_qsl(form))))
+            if path == "/challenge":
+                body = f"<!doctype html><title>Verify {path}</title>{CHALLENGE_PAGE}".encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             self.send_response(303)
             self.send_header("Location", NEXT[path])
             self.send_header("Content-Length", "0")
@@ -452,6 +466,15 @@ class RealBrowserTerminalSignInTests(harness.RealBrowserTestCase):
         status, shown = self.login(code, (CONFIRM, "y"), (ID, USER), (PASS, PASSWORD))
         self.assertEqual(status, 0, shown)
         self.popup_cards(lambda cards: not shows(f"kitsune login {code}")(cards))
+
+    def test_a_site_security_check_on_the_same_url_reports_stayed(self):
+        tab = self.open_tab(self.site.origin + "/challenge")
+        asked, code = self.ask(tab)
+        status, shown = self.login(code, (CONFIRM, "y"), (ID, USER), (PASS, PASSWORD))
+        self.assertEqual(status, 0, shown)
+        self.assertIn("stayed on the sign-in URL with another input", shown)
+        self.assertNotIn("The page shows no sign-in form now.", shown)
+        self.assertEqual(self.sign_in_state(tab, code), {"status": "done", "submitted": True, "stayed": True})
 
     def test_without_a_terminal_the_command_asks_the_bridge_nothing(self):
         tab = self.open_tab(self.site.origin + "/login?pipe")

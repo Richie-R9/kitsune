@@ -862,7 +862,7 @@
       'describeTarget':        () => describeTarget(msg.selector, msg.coords, msg.key, msg.first, msg.equivalent),
       'formFill':              () => formFill(msg.fields, msg.first),
       'credentialFields':      () => credentialFieldNames(),
-      'fillCredentials':       () => fillCredentials(msg.origin, msg.values, msg.submit !== false, msg.write !== false),
+      'fillCredentials':       () => fillCredentials(msg.origin, msg.values, msg.submit !== false, msg.write !== false, msg.trusted === true),
       'media':                 () => controlMedia(msg.selector, msg.op, msg.time, msg.first),
       'drag':                  () => withSyntheticPointer(() => dragElement(msg.from, msg.to, msg.first, msg.fromOffset,
                                      msg.toOffset)),
@@ -1142,20 +1142,34 @@
     return found;
   }
 
+  // Another shown, editable text/number/tel/email/textarea input besides the sign-in fields:
+  // distinguishes a site's own post-submit security check on the same sign-in URL from a finished
+  // sign-in (#741). Excludes search boxes so an SPA login modal on "/" does not trip.
+  const CHALLENGE_INPUT_TYPES = new Set(['text', 'tel', 'number', 'email']);
+  function hasOtherInput(fields) {
+    const known = new Set(Object.values(fields).flat());
+    return queryTreeSelectorAll('input, textarea', document).some(el =>
+      !known.has(el) && shownOnPage(el) && !refuseFieldWrite(el) &&
+      (el.tagName === 'TEXTAREA' || CHALLENGE_INPUT_TYPES.has(el.type)));
+  }
+
   // What a terminal sign-in would fill on this page: the kinds of field, never a value.
   function credentialFieldNames() {
     const fields = credentialFields();
-    return { ok: true, origin: location.origin, title: document.title,
-      fields: CREDENTIAL_FIELDS.filter(kind => fields[kind]), ...withNeedsUser() };
+    return { ok: true, origin: location.origin, pathname: location.pathname, title: document.title,
+      fields: CREDENTIAL_FIELDS.filter(kind => fields[kind]), otherInput: hasOtherInput(fields),
+      ...withNeedsUser() };
   }
 
   // Fills the fields named in values and, with submit, submits their form as a user's submit would.
   // Nothing is written unless this document's origin is the one the user confirmed in the terminal
   // and every named field is shown. A code goes into its boxes one character each. rejected lists
-  // the fields the page did not keep the value in (a page that ignores synthetic input), a single
-  // field with a ref the bridge's OS keyboard types into; nothing is submitted then. write: false
-  // only checks the values, after that typing. The result never has a value or its length.
-  async function fillCredentials(origin, values, submit, write) {
+  // the fields the page did not keep the value in (a page that ignores synthetic input), or all
+  // fields when trusted is true so the bridge's OS keyboard types them (#741), each single field
+  // with a ref; nothing is submitted then. write: false only checks the values, after that typing.
+  // The result never has a value or its length.
+  async function fillCredentials(origin, values, submit, write, trusted = false) {
+    const pathname = location.pathname;
     if (location.origin !== origin) {
       return { ...actionError('The page is not the site this sign-in was confirmed for; nothing was filled',
         'credential_origin_changed', 'Ask for a new sign-in on the page the tab shows now.',
@@ -1178,6 +1192,11 @@
         'credential_not_filled', 'Run the sign-in again with the whole code.',
         { field: uneven, reason: 'code_length', boxes: fields[uneven].length }), retryable: false };
     }
+    if (write && trusted) {
+      for (const kind of kinds) for (const el of fields[kind]) credentialFilled.add(el);
+      return { ok: true, filled: [], submitted: false, pathname, rejected: kinds.map(kind =>
+        ({ field: kind, ...(fields[kind].length === 1 ? { target: issueRef(fields[kind][0]) } : {}) })) };
+    }
     if (write) {
       for (const kind of kinds) {
         fields[kind].forEach((el, index) => {
@@ -1196,24 +1215,24 @@
     // A page may replace a field it re-renders, or take the values and go on by itself, as a code's
     // last digit often does: then it no longer shows what was filled, and has submitted it.
     const shown = kinds.every(kind => fields[kind].every(el => el.isConnected)) ? fields : credentialFields();
-    if (kinds.some(kind => shown[kind]?.length !== fields[kind].length)) return { ok: true, filled: kinds, submitted: true };
+    if (kinds.some(kind => shown[kind]?.length !== fields[kind].length)) return { ok: true, filled: kinds, submitted: true, pathname };
     for (const kind of kinds) for (const el of shown[kind]) credentialFilled.add(el);
     const rejected = kinds.filter(kind => shown[kind].some((el, index) => el.value !== parts[kind][index]));
     const filled = kinds.filter(kind => !rejected.includes(kind));
     if (rejected.length) {
-      return { ok: true, filled, submitted: false, rejected: rejected.map(kind =>
+      return { ok: true, filled, submitted: false, pathname, rejected: rejected.map(kind =>
         ({ field: kind, ...(shown[kind].length === 1 ? { target: issueRef(shown[kind][0]) } : {}) })) };
     }
     const last = shown[kinds.at(-1)].at(-1);
     const form = last.form || last.closest('form');
     const button = form && formSubmitControl(form);
     // Without a form, or with its submit control disabled, the page's own button is left to press.
-    if (!submit || !form || button?.disabled) return { ok: true, filled, submitted: false };
+    if (!submit || !form || button?.disabled) return { ok: true, filled, submitted: false, pathname };
     lastFilledField = last;
     if (button) button.click();
     else if (typeof form.requestSubmit === 'function') form.requestSubmit();
     else form.submit();
-    return { ok: true, filled, submitted: true };
+    return { ok: true, filled, submitted: true, pathname };
   }
 
   // ── Page Text ──
