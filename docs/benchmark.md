@@ -11,7 +11,42 @@
 
 ---
 
-## Latest: WebArena-Pro, 6 tools, 20 tasks on 18 sites (2026-12-04)
+## Latest: WebArena-Pro, 6 tools, 18 tasks on 16 sites (Pi / Neon, 2026-12-14–15)
+
+Six tools—**Kitsune `0.9.1`**, [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) `1.16.0`,
+[Playwright MCP](https://github.com/microsoft/playwright-mcp) `0.0.87`,
+[`mozilla/firefox-mcp`](https://github.com/mozilla/firefox-mcp) `0.11.2`, **Aside** `2.26.1213`, and
+**EgoLite** `0.6.4.33`—ran 18 [WebArena-Pro](https://arxiv.org/abs/2611.17955) tasks across 16 sites on the
+Pi harness (`pi 1.10.0`, `google/antigravity-gemini-4-neon`, one attempt per task, 600 s budget, 108 total
+attempts across 2026-12-14 and 2026-12-15). Passing requires a full score from backend-state and exact-answer checks.
+
+![WebArena-Pro, 18 tasks on 16 sites, Pi + antigravity-gemini-4-neon, 2026-12-14–15. MCP servers: Kitsune 10/18, 215k input tokens and 17.0 tool calls per attempt; Chrome DevTools MCP 9/18, 1,428k, 33.6; Playwright MCP 9/18, 1,460k, 44.1; mozilla/firefox-mcp 7/18, 1,501k, 62.1. Agentic browsers: Aside 8/17, 294k, 13.9; EgoLite 10/18, 547k, 17.4.](https://raw.githubusercontent.com/junyeong-nero/kitsune/main/assets/benchmark-webarena-pro-pi-neon.svg)
+
+| Tool | Passed | Timeouts | Mean calls | Tool errors | Mean input | Input / call | Input on 17 common tasks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Kitsune** `851b0d4` (`0.9.1`) | **10/18** | **0** | 17.0 | 22 (7.2%) | **215k** | **12.6k** | **3,795k (1.00×)** |
+| EgoLite `0.6.4.33` | **10/18** | **0** | 17.4 | 38 (12.1%) | 547k | 31.5k | 9,640k (2.54×) |
+| Aside `2.26.1213` | 8/17 | **0** | **13.9** | 19 (8.0%) | 294k | 21.1k | 4,996k (1.32×) |
+| Chrome DevTools MCP `1.16.0` | 9/18 | **0** | 33.6 | **6 (1.0%)** | 1,428k | 42.5k | 24,771k (6.53×) |
+| Playwright MCP `0.0.87` | 9/18 | 1 | 44.1 | 13 (1.6%) | 1,460k | 33.1k | 25,853k (6.81×) |
+| `mozilla/firefox-mcp` `0.11.2` | 7/18 | 4 | 62.1 | 47 (4.2%) | 1,501k | 24.2k | 26,000k (6.85×) |
+
+### Key findings
+
+- **Tied for first on pass rate with the lowest token cost:** Kitsune (`10/18`) and EgoLite (`10/18`) led with 0 timeouts. Across the 17 tasks every arm ran (`wap-227` excluded), Kitsune used **3,795k** total input (**12.9k/call**): **1.32×** less than Aside, **2.54×** less than EgoLite, **6.53×** less than Chrome DevTools MCP, **6.81×** less than Playwright MCP, and **6.85×** less than `mozilla/firefox-mcp`. On the 5 tasks every arm passed, Kitsune used **372k** vs. 436k (Aside), 697k (EgoLite), 1,222k (Chrome DevTools), 1,602k (`mozilla`), and 1,899k (Playwright).
+- **Code execution vs. single-action MCP:** Code-execution arms averaged **13.9–17.4 calls/task**; single-action MCP servers averaged **33.6–62.1 calls/task**. Chrome DevTools MCP had the lowest tool-error rate (**1.0%**) and 0 timeouts, but large page snapshots pushed its cost per call to **42.5k** (3.4× Kitsune's 12.6k).
+- **Penpot canvas (`wap-204`) now passes:** Only **Kitsune** (26 calls, 465k) and **Playwright MCP** (79 calls, 3,434k) passed `wap-204`, with Kitsune using **7.4× less input**—reversing Kitsune `0.9.0`'s 0-score on 2026-12-04. Only **EgoLite** (31 calls, 1,405k) passed `wap-193` (Notion).
+- **Cross-model comparison (Kitsune on Pi/Neon vs. Claude Code/Opus):** On the same 18 tasks, Kitsune `0.9.1` on Pi/Neon passed **10/18** (0 timeouts) vs. Kitsune `0.9.0` on Claude Code/Opus at **9/18** (1 timeout on `wap-247`), with 7.3% lower total input on the 17 tasks with receipts on both ([comparison report](https://github.com/junyeong-nero/kitsune-benchmark/blob/main/docs/results/2026-12-14-kitsune-0.9.1-pi-neon.md)).
+
+??? note "Methodology, setup, and limitations"
+    - **Task set & exclusions:** 18 of the 20 stratified WebArena-Pro tasks on 16 sites. `wap-057` (`firefly`) and `wap-171` (`nextcloud`) were excluded for every arm because their `linux/amd64` PHP runtimes crash with `Segmentation fault (11)` under Colima/Rosetta on the Apple Silicon site host.
+    - **Browsers:** MCP servers ran isolated headless browsers (fresh profile per attempt: Playwright Firefox for Kitsune, Playwright MCP, and `mozilla/firefox-mcp`; Google Chrome `159` over `--browserUrl` with CDP pre-login for Chrome DevTools MCP). Aside and EgoLite ran in their own Chromium apps on an existing profile; Aside ran 17 tasks because a shared `localhost` cookie blocked sign-in on `wap-227`.
+    - **Timeout & token accounting:** Input tokens include cache reads and are provider usage counters, not billed cost. Timed-out cells (Playwright 1, `mozilla` 4) include Pi `partial_stream` tokens up to the 600 s cutoff (lower bound); excluding timed-out cells gives Playwright 1,220k (17 cells) and `mozilla` 1,168k (14 cells). Grading uses no LLM judge.
+    - **Full reports & CSVs:** [2026-12-15 six-arm report](https://github.com/junyeong-nero/kitsune-benchmark/blob/main/docs/results/2026-12-15-webarena-pro-six-arm-pi-neon.md) · [five-arm CSV](https://github.com/junyeong-nero/kitsune-benchmark/blob/main/docs/results/2026-12-15-webarena-pro-five-arm-pi-neon.csv) · [Kitsune CSV](https://github.com/junyeong-nero/kitsune-benchmark/blob/main/docs/results/2026-12-14-kitsune-0.9.1-pi-neon.csv).
+
+---
+
+## WebArena-Pro, 6 tools, 20 tasks on 18 sites (Claude Code, 2026-12-04)
 
 Six tools—**Kitsune**, [`dh1011/firefox-mcp`](https://github.com/dh1011/firefox-mcp),
 [Playwright MCP](https://github.com/microsoft/playwright-mcp),
@@ -20,16 +55,18 @@ Six tools—**Kitsune**, [`dh1011/firefox-mcp`](https://github.com/dh1011/firefo
 (`claude-opus-5-5`, one attempt per task, 600 s budget, 120 total attempts). Passing requires a full
 score from backend-state and answer checks.
 
-![WebArena-Pro, 20 tasks on 18 sites, Claude Code, 2026-12-04. MCP servers: Kitsune 11/20, 209k input tokens and 13.4 tool calls per attempt; Playwright MCP 10/20, 649k, 37.3; mozilla/firefox-mcp 11/20, 1,421k, 76.4. Agentic browsers, the same run: Aside 9/19, 319k, 14.9; EgoLite 12/20, 532k, 17.8.](https://raw.githubusercontent.com/junyeong-nero/kitsune/main/assets/benchmark-webarena-pro-20.svg)
+![WebArena-Pro, 20 tasks on 18 sites, Claude Code, 2026-12-04. MCP servers: Kitsune 10/20, 209k input tokens and 13.4 tool calls per attempt; Playwright MCP 10/20, 649k, 37.3; mozilla/firefox-mcp 11/20, 1,421k, 76.4. Agentic browsers, the same run: Aside 9/19, 319k, 14.9; EgoLite 12/20, 532k, 17.8.](https://raw.githubusercontent.com/junyeong-nero/kitsune/main/assets/benchmark-webarena-pro-20.svg)
 
 *The chart shows five tools; `dh1011/firefox-mcp` is included in the table below. Input/call chart
-averages exclude `wap-247` because four tools timed out on it (producing no usage record).*
+averages exclude `wap-247` because four tools timed out on it (producing no usage record). Kitsune was
+corrected from 11/20 to 10/20 on 2026-12-10 after fixing a `wap-079` grading defect
+([kitsune-benchmark#170](https://github.com/junyeong-nero/kitsune-benchmark/issues/170)).*
 
 | Tool | Passed | Mean calls | Tool errors | Input on the 9 tasks every tool passed |
 | --- | ---: | ---: | ---: | ---: |
 | EgoLite `0.6.4` | **12/20** | 17.9 | 41 | 4,368k |
-| **Kitsune** `1104bad` (`0.9.0`) | 11/20 | **13.7** | **23** | **1,427k** |
 | `mozilla/firefox-mcp` `a8e26ab` | 11/20 | 74.4 | 106 | 15,880k |
+| **Kitsune** `1104bad` (`0.9.0`) | 10/20 | **13.7** | **23** | **1,427k** |
 | `dh1011/firefox-mcp` `64212a5` | 10/20 | 17.5 | 57 | 2,218k |
 | Playwright MCP `0.0.83` | 10/20 | 36.5 | 34 | 6,800k |
 | Aside `1.26` | 9/19 | 14.6 | 57 | 2,678k |
@@ -37,9 +74,9 @@ averages exclude `wap-247` because four tools timed out on it (producing no usag
 ### Key findings
 
 - **Lowest token cost on shared passes:** Kitsune used **64%** of `dh1011`'s input, **53%** of Aside's, **33%** of EgoLite's, **21%** of Playwright MCP's, and **9%** of `mozilla/firefox-mcp`'s. *(Most of the gap to `dh1011` came from two file-management tasks in a single run, so treat that ordering as provisional.)*
-- **Similar pass rates:** 16 of 20 tasks gave the exact same pass/fail outcome across every tool (9 passed by all, 7 failed by all—including two audio-content tasks no agent could hear and one 600 s timeout).
-- **One clear capability gap (Penpot canvas):** Drawing a board, shapes, and text on Penpot's canvas separated the tools. `mozilla/firefox-mcp` and EgoLite passed (Playwright MCP and Aside scored 0.67); **Kitsune and `dh1011` scored 0** because Penpot's canvas rejects synthetic pointer events from extensions, and the benchmark environment lacks OS Accessibility permissions for Kitsune's `trusted_click`.
-- **Two answer-grading splits (not tool-driven):** On a flight task, all six agents picked the same flight and only Kitsune's answer formatting passed; on a Notion task, all six built both tables and only EgoLite's table style was accepted.
+- **Similar pass rates:** 17 of 20 tasks gave the exact same pass/fail outcome across every tool (9 passed by all, 8 failed by all—including two audio-content tasks no agent could hear and one 600 s timeout).
+- **One clear capability gap in `0.9.0` (Penpot canvas):** Drawing a board, shapes, and text on Penpot's canvas separated the tools. `mozilla/firefox-mcp` and EgoLite passed (Playwright MCP and Aside scored 0.67); **Kitsune `0.9.0` and `dh1011` scored 0** because Penpot's canvas rejected synthetic pointer events. *(Resolved in `0.9.1` above.)*
+- **One non-tool split:** On a Notion task (`wap-193`), all six built both tables and only EgoLite's table style was accepted.
 
 ??? note "Methodology, setup, and limitations"
     - **Task sampling:** 1–2 tasks per site across 18 of WebArena-Pro's 20 sites, drawn with a fixed seed from the 85 single-site tasks gradable without an LLM judge (no tool results used in selection).

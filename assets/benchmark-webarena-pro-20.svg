@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1020" viewBox="0 0 1200 1020" role="img" aria-labelledby="title desc">
 <title id="title">WebArena-Pro, 20 tasks on 18 sites: Kitsune, Playwright MCP, mozilla/firefox-mcp, Aside and EgoLite (2026-12-04)</title>
-<desc id="desc">Kitsune: passed 11/20, mean input 209k tokens, mean tool calls 13.4; Playwright MCP: passed 10/20, mean input 649k tokens, mean tool calls 37.3; mozilla/firefox-mcp: passed 11/20, mean input 1421k tokens, mean tool calls 76.4; Aside: passed 9/19, mean input 319k tokens, mean tool calls 14.9; EgoLite: passed 12/20, mean input 532k tokens, mean tool calls 17.8.</desc>
+<desc id="desc">Kitsune: passed 10/20, mean input 209k tokens, mean tool calls 13.4; Playwright MCP: passed 10/20, mean input 649k tokens, mean tool calls 37.3; mozilla/firefox-mcp: passed 11/20, mean input 1421k tokens, mean tool calls 76.4; Aside: passed 9/19, mean input 319k tokens, mean tool calls 14.9; EgoLite: passed 12/20, mean input 532k tokens, mean tool calls 17.8.</desc>
 <defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#091f23"/><stop offset="1" stop-color="#10483f"/></linearGradient><linearGradient id="fox"><stop stop-color="#f58b42"/><stop offset="1" stop-color="#ffc36d"/></linearGradient></defs>
 <rect width="1200" height="1020" rx="28" fill="url(#bg)"/>
 <g font-family="Arial, Helvetica, sans-serif">
@@ -50,7 +50,7 @@
 <text x="104" y="375" fill="#ffbb73" font-size="20" font-weight="700">Kitsune</text>
 <text x="104" y="395" fill="#a5bdb0" font-size="13">Python scripts · extension</text>
 <rect x="324" y="368" width="64" height="20" rx="10" fill="#173b36" stroke="#46635a"/>
-<text x="356" y="383" fill="#fff0d6" font-size="14" font-weight="700" text-anchor="middle">11/20</text>
+<text x="356" y="383" fill="#fff0d6" font-size="14" font-weight="700" text-anchor="middle">10/20</text>
 <rect x="520" y="368" width="40.5" height="20" rx="4" fill="url(#fox)"/>
 <text x="568.5" y="383" fill="#fff0d6" font-size="14" font-weight="700">209k</text>
 <rect x="890" y="368" width="33.6" height="20" rx="4" fill="url(#fox)"/>
@@ -133,7 +133,7 @@
   <circle cx="12" cy="12" r="9"/>
   <polyline points="8 12 11 15 16 9"/>
 </g>
-<text x="104" y="831" fill="#fff0d6" font-size="15"><tspan font-weight="700">Pass rate did not rank the tools:</tspan> 16 of the 20 tasks gave the same result on every tool.</text>
+<text x="104" y="831" fill="#fff0d6" font-size="15"><tspan font-weight="700">Pass rate did not rank the tools:</tspan> 17 of the 20 tasks gave the same result on every tool.</text>
 <text x="104" y="853" fill="#d3ded0" font-size="14">One task separated them, drawing on Penpot's canvas: mozilla and EgoLite passed it, and Kitsune scored 0 (its pointer events are synthetic).</text>
 <text x="48" y="900" fill="#bfd1c3" font-size="14">Means per attempt; input includes cache. A call is one Claude Code tool call: one MCP call or one Aside/EgoLite CLI command running a</text>
 <text x="48" y="922" fill="#bfd1c3" font-size="14">JavaScript snippet. A Kitsune script or a CLI command can batch actions. One repeat per task. Kitsune 1104bad (0.9.0).</text>
