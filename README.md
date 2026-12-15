@@ -66,32 +66,40 @@ With your browser open, ask your agent:
 
 ## Benchmark
 
-Across 18 [WebArena-Pro](https://arxiv.org/abs/2611.17955) tasks on 16 sites (Pi + `google/antigravity-gemini-4-neon`, 2026-12-14–15),
-**Kitsune tied for first on pass rate (10/18, 0 timeouts) while using 6.6×–7.0× fewer input tokens than single-action MCP servers**
-(15% of Chrome DevTools MCP and Playwright MCP, 14% of `mozilla/firefox-mcp`, 73% of Aside, and 39% of EgoLite per attempt).
+Across 18 [WebArena-Pro](https://arxiv.org/abs/2611.17955) tasks on 16 sites (Pi + `claude-opus-5-5`, 2026-12-16),
+**Kitsune tied for first on pass rate (10/18, 0 timeouts) with the lowest input per attempt, 4.3×–15.4× less than single-action MCP servers**
+(23% of Chrome DevTools MCP's and Playwright MCP's input per attempt, 6.5% of `mozilla/firefox-mcp`'s, 95% of Aside's, and 68% of EgoLite's).
+The same matrix on `google/antigravity-gemini-4-neon` (2026-12-14–15) showed the same split.
 
-[![WebArena-Pro, 18 tasks on 16 sites, Pi + antigravity-gemini-4-neon, 2026-12-14–15. MCP servers: Kitsune 10/18, 215k input tokens and 17.0 tool calls per attempt; Chrome DevTools MCP 9/18, 1,428k, 33.6; Playwright MCP 9/18, 1,460k, 44.1; mozilla/firefox-mcp 7/18, 1,501k, 62.1. Agentic browsers: Aside 8/17, 294k, 13.9; EgoLite 10/18, 547k, 17.4.](https://raw.githubusercontent.com/junyeong-nero/kitsune/main/assets/benchmark-webarena-pro-pi-neon.svg)](https://junyeong-nero.github.io/kitsune/docs/benchmark/)
+[![WebArena-Pro, 18 tasks on 16 sites, Pi + claude-opus-5-5, 2026-12-16. MCP servers: Kitsune 10/18, 222k input tokens and 14.8 tool calls per attempt; Chrome DevTools MCP 10/18, 975k, 42.7; Playwright MCP 10/18, 952k, 37.1; mozilla/firefox-mcp 9/18, 3,417k, 114.6. Agentic browsers: Aside 8/17, 234k, 12.8; EgoLite 9/18, 325k, 14.2.](https://raw.githubusercontent.com/junyeong-nero/kitsune/main/assets/benchmark-webarena-pro-pi-opus.svg)](https://junyeong-nero.github.io/kitsune/docs/benchmark/)
 
-| Tool | Passed | Timeouts | Input / attempt | Calls / attempt |
+| Tool | Passed (Opus / Neon) | Timeouts | Input / attempt | Calls / attempt |
 | --- | ---: | ---: | ---: | ---: |
-| **Kitsune** (`0.9.1`) | **10/18** | **0** | **215k** | 17.0 |
-| EgoLite (`0.6.4.33`) | **10/18** | **0** | 547k | 17.4 |
-| Aside (`2.26.1213`) | 8/17 | **0** | 294k | **13.9** |
-| Chrome DevTools MCP (`1.16.0`) | 9/18 | **0** | 1,428k | 33.6 |
-| Playwright MCP (`0.0.87`) | 9/18 | 1 | 1,460k | 44.1 |
-| `mozilla/firefox-mcp` (`0.11.2`) | 7/18 | 4 | 1,501k | 62.1 |
+| **Kitsune** (`0.9.1`) | **10/18** / **10/18** | **0** | **222k** | 14.8 |
+| Aside (`2.26.1213`) | 8/17 / 8/17 | **0** | 234k | **12.8** |
+| EgoLite (`0.6.4.33`) | 9/18 / **10/18** | 1 | 325k | 14.2 |
+| Chrome DevTools MCP (`1.16.0`) | **10/18** / 9/18 | **0** | 975k | 42.7 |
+| Playwright MCP (`0.0.87`) | **10/18** / 9/18 | 1 | 952k | 37.1 |
+| `mozilla/firefox-mcp` (`0.11.2`) | 9/18 / 7/18 | 1 | 3,417k | 114.6 |
 
-- **Code execution vs. single-action MCP:** Code-first tools averaged 13.9–17.4 calls and 215k–547k input per attempt; single-action MCP servers averaged 33.6–62.1 calls and 1,428k–1,501k input.
-- **Penpot canvas fixed in `0.9.1`:** Only Kitsune (26 calls, 465k) and Playwright MCP (79 calls, 3,434k) passed `wap-204`—7.4× fewer tokens for Kitsune. Only EgoLite passed `wap-193` (Notion).
+- **Code execution vs. single-action MCP:** Code-first tools averaged 12.8–14.8 calls and 222k–325k input per attempt; single-action MCP servers averaged 37.1–114.6 calls and 952k–3,417k input. On Neon the ranges were 13.9–17.4 calls and 215k–547k, against 33.6–62.1 calls and 1,428k–1,501k.
+- **Pass rates converged on Opus:** 16 of 18 tasks passed or failed on every tool (13 on Neon). Kitsune passed the same 10 tasks on both models, with 0 timeouts. The Penpot canvas task (`wap-204`) passed on five tools on Opus; on Neon only Kitsune and Playwright MCP passed it.
 
 <details>
 <summary>Methodology and limitations</summary>
 
-- **Setup:** `pi 1.10.0` with `google/antigravity-gemini-4-neon`, MCP `exposure: "direct"`, one attempt per task, 600 s timeout. Kitsune `0.9.1` (`851b0d4`) ran on 2026-12-14; the other five arms ran on 2026-12-15 against the same 18 tasks on a local Apple Silicon Colima site host (`wap-057` firefly and `wap-171` nextcloud excluded due to arm64 Rosetta PHP segfaults).
+- **Setup:**
+  - `pi 1.10.0` with `claude-pro-max-native/claude-opus-5-5` (thinking `medium`) on 2026-12-15–16, 108 attempts in one run.
+  - The tool pins are those of the Neon run (`google/antigravity-gemini-4-neon`, 2026-12-14–15), with Kitsune `0.9.1` (`851b0d4`).
+  - MCP `exposure: "direct"`, one attempt per task, 600 s timeout, on a local Apple Silicon Colima site host.
+  - `wap-057` (firefly) and `wap-171` (nextcloud) were excluded on both models for arm64 Rosetta PHP segfaults.
 - **Environments:** MCP servers ran isolated headless browsers (fresh profile per attempt); Aside and EgoLite ran in their own Chromium apps on an existing profile (each call is a CLI command running a JS snippet). Aside ran 17 tasks because a shared `localhost` cookie blocked sign-in on `wap-227`.
-- **Accounting:** Input tokens include cache reads and are provider usage counters, not billed cost. Timed-out cells (Playwright 1, mozilla 4) include Pi `partial_stream` tokens up to the 600 s cutoff as a lower bound (excluding them: Playwright 1,220k across 17 cells, mozilla 1,168k across 14).
+- **Accounting:**
+  - Input tokens include cache reads and are provider usage counters, not billed cost.
+  - Timed-out cells (EgoLite, Playwright and mozilla, one each) include Pi `partial_stream` tokens up to the 600 s cutoff as a lower bound.
+  - Excluding them: mozilla 2,942k, Playwright 955k, EgoLite 314k per attempt.
 - **Grading:** Backend state and exact-answer checks without an LLM judge, so scores are not directly comparable to the WebArena-Pro paper.
-- **More data:** See the <a href="https://github.com/junyeong-nero/kitsune-benchmark/blob/main/docs/results/2026-12-15-webarena-pro-six-arm-pi-neon.md">full per-task report</a> and the <a href="https://junyeong-nero.github.io/kitsune/docs/benchmark/">benchmark page</a> for the earlier Claude Code 20-task run (2026-12-04) and history.
+- **More data:** See the <a href="https://github.com/junyeong-nero/kitsune-benchmark/blob/main/docs/results/2026-12-16-webarena-pro-six-arm-pi-opus.md">Opus report</a>, the <a href="https://github.com/junyeong-nero/kitsune-benchmark/blob/main/docs/results/2026-12-15-webarena-pro-six-arm-pi-neon.md">Neon report</a> and the <a href="https://junyeong-nero.github.io/kitsune/docs/benchmark/">benchmark page</a> for the earlier Claude Code 20-task run (2026-12-04) and history.
 
 </details>
 
