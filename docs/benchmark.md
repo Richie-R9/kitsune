@@ -11,7 +11,55 @@
 
 ---
 
-## Latest: WebArena-Pro, 6 tools, 18 tasks on 16 sites (Pi / Neon, 2026-12-14–15)
+## Latest: WebArena-Pro, 6 tools, 18 tasks on 16 sites (Pi / Opus, 2026-12-16)
+
+The Neon matrix below was run again with the same six tools, pins, and tasks on
+`claude-pro-max-native/claude-opus-5-5`. The run used `pi 1.10.0` with thinking `medium`, one attempt per task, a 600 s
+budget, and 108 attempts in one run on 2026-12-15–16. The question was whether the Neon pattern holds on another model.
+
+![WebArena-Pro, 18 tasks on 16 sites, Pi + claude-opus-5-5, 2026-12-16. MCP servers: Kitsune 10/18, 222k input tokens and 14.8 tool calls per attempt; Chrome DevTools MCP 10/18, 975k, 42.7; Playwright MCP 10/18, 952k, 37.1; mozilla/firefox-mcp 9/18, 3,417k, 114.6. Agentic browsers: Aside 8/17, 234k, 12.8; EgoLite 9/18, 325k, 14.2.](https://raw.githubusercontent.com/junyeong-nero/kitsune/main/assets/benchmark-webarena-pro-pi-opus.svg)
+
+| Tool | Passed (Neon → Opus) | Timeouts | Mean calls | Tool errors | Mean input | Input / call | Input on 17 common tasks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Kitsune** `851b0d4` (`0.9.1`) | 10/18 → **10/18** | **0** | 14.8 | 18 (6.8%) | **222k** | **15.1k** | **3,933k (1.00×)** |
+| Chrome DevTools MCP `1.16.0` | 9/18 → **10/18** | **0** | 42.7 | 43 (5.6%) | 975k | 22.8k | 17,060k (4.34×) |
+| Playwright MCP `0.0.87` | 9/18 → **10/18** | 1 | 37.1 | 37 (5.5%) | 952k | 25.7k | 16,386k (4.17×) |
+| EgoLite `0.6.4.33` | 10/18 → 9/18 | 1 | 14.2 | 24 (9.4%) | 325k | 22.9k | 5,717k (1.45×) |
+| `mozilla/firefox-mcp` `0.11.2` | 7/18 → 9/18 | 1 | 114.6 | 261 (12.7%) | 3,417k | 29.8k | 60,236k (15.32×) |
+| Aside `2.26.1213` | 8/17 → 8/17 | **0** | **12.8** | 22 (10.1%) | 234k | 18.2k | 3,974k (1.01×) |
+
+### Key findings
+
+- **The cost split held across models:**
+  - Code-execution arms averaged **12.8–14.8 calls** and **222k–325k** input per attempt.
+  - Single-action MCP servers averaged **37.1–114.6 calls** and **952k–3,417k** input.
+  - On the 17 common tasks, Kitsune used the least input: Aside **1.01×**, EgoLite **1.45×**, Playwright MCP
+    **4.17×**, Chrome DevTools MCP **4.34×**, `mozilla/firefox-mcp` **15.32×**.
+  - On the 5 tasks every tool passed on both models, Kitsune used **267k**: Aside 1.61×, EgoLite 2.15×, Chrome
+    DevTools MCP 3.54×, Playwright MCP 3.82×, `mozilla` 6.37×.
+- **Pass rates converged:** 16 of 18 tasks passed or failed on every tool (13 on Neon). Kitsune passed the same 10 tasks
+  on both models, with 0 timeouts.
+- **Penpot (`wap-204`) separated the models, not the tools:** five tools passed it on Opus. `mozilla/firefox-mcp` timed
+  out at 0.67 after 370 calls; on Neon only Kitsune and Playwright MCP passed. `wap-193` (Notion), EgoLite's only
+  exclusive pass on Neon, failed on every tool.
+- **`mozilla/firefox-mcp` gained passes at a large cost:** it passed 7/18 → 9/18, but its calls went from 62.1 to
+  114.6 per attempt and its tool errors from 47 to 261.
+
+??? note "Methodology, setup, and limitations"
+    - **Same conditions as the Neon run below:** tools and pins, the browsers, the local Colima site host, and the
+      `wap-057`/`wap-171` exclusions. Aside again ran 17 tasks because sign-in on `wap-227` failed.
+    - **Model access:** `claude-pro-max-native/claude-opus-5-5` (Claude subscription) through the `pi-claude` provider
+      extension.
+    - **Accounting:** Input tokens include cache reads and are provider usage counters, not billed cost.
+      - Timed-out cells (EgoLite, Playwright and `mozilla`, one each) include Pi `partial_stream` tokens up to the
+        600 s cutoff, as a lower bound.
+      - Excluding them: `mozilla` 2,942k, Playwright 955k, EgoLite 314k per attempt.
+      - Grading uses no LLM judge.
+    - **Full report & CSV:** [2026-12-16 six-arm report](https://github.com/junyeong-nero/kitsune-benchmark/blob/main/docs/results/2026-12-16-webarena-pro-six-arm-pi-opus.md) · [CSV](https://github.com/junyeong-nero/kitsune-benchmark/blob/main/docs/results/2026-12-16-webarena-pro-six-arm-pi-opus.csv).
+
+---
+
+## WebArena-Pro, 6 tools, 18 tasks on 16 sites (Pi / Neon, 2026-12-14–15)
 
 Six tools—**Kitsune `0.9.1`**, [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) `1.16.0`,
 [Playwright MCP](https://github.com/microsoft/playwright-mcp) `0.0.87`,
