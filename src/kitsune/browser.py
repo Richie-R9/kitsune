@@ -988,7 +988,13 @@ class Tab:
         """Click an element with synthetic events; tabs the click opens come back in opened_tabs,
         and a menu, listbox or dialog it opens in opened_popup. hold_ms (0-10000) keeps the button
         pressed that long, for long-press controls. A click, like any action, that leaves the page
-        looking like it is still rendering has rendering in its result and warns as navigate does."""
+        looking like it is still rendering has rendering in its result and warns as navigate does.
+
+        In a browser_run_python script a failed click, like any failed action, stops the script even
+        if it catches. Where the target may be missing (a last page's Next link), check it first with
+        a wait, which a script can catch: try: tab.wait_for(target=..., timeout=500), then
+        except KitsuneError: to go on without it. For a text= or role= target the wait also raises
+        when several match; for CSS it checks the first match only."""
         body = _action_target(target)
         if button is not None:
             body["button"] = button

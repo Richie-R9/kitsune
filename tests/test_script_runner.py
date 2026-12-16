@@ -400,6 +400,11 @@ class ScriptRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("else raise TimedOut", shown)
         self.assertIn("catch TimedOut (or TimeoutError) to go on after an unmet wait", shown)
         self.assertIn("A js wait is the exception", shown)
+        # #776: where an agent reads how to click, it reads what to do about a target that may be missing.
+        result = await script_runner.run_python("help(tab.click)", Client(), tab_id=7)
+        shown = " ".join(result["output"].split())
+        self.assertIn("a failed click, like any failed action, stops the script even if it catches", shown)
+        self.assertIn("try: tab.wait_for(target=..., timeout=500), then except KitsuneError:", shown)
 
     async def test_every_read_route_delivers_its_failure_and_no_other_route_does(self):
         failure = {"error": "The tab is loading", "code": "navigating", "retryable": True}
@@ -503,6 +508,76 @@ class ScriptRunnerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([entry["status"] for entry in result["operations"]], ["ok", "failed"])
                 self.assertEqual(result["output"], "collected so far\n")
                 self.assertNotIn("result", result)
+
+    async def test_an_action_whose_target_is_missing_or_ambiguous_stops_with_the_preflight_hint(self):
+        # #776: the stop is kept, and its hint names the read a script can catch before the action.
+        missing = {"error": "Element not found", "code": "not_found", "retryable": True}
+        several = {"error": "2 elements match the selector; nothing was dispatched", "code": "ambiguous_target",
+                   "retryable": False, "state": {"matches": 2}}
+        code = ("rows = ['Row 1']\n"
+                "try:\n    tab.click('role=link[name=\"Next\"]')\n"
+                "except Exception:\n    tab.fill('#other', 'must not run')\n"
+                "print(rows)\n")
+        for failure in (missing, several):
+            with self.subTest(code=failure["code"]):
+                client = Client({"/api/click": failure})
+                result = await script_runner.run_python(code, client, tab_id=7)
+                self.assertEqual(result["code"], "script_operation_failed", result)
+                self.assertEqual(result["failed_operation"]["code"], failure["code"])
+                self.assertEqual([route for _, route, _ in client.calls], ["/api/click"])
+                self.assertEqual(result["output"], "")
+                self.assertEqual(result["hint"], script_runner.TARGET_MISS_HINT)
+        self.assertIn("try/except", script_runner.TARGET_MISS_HINT)
+        self.assertIn("tab.wait_for(target=..., timeout=500)", script_runner.TARGET_MISS_HINT)
+        self.assertIn("except KitsuneError", script_runner.TARGET_MISS_HINT)
+        self.assertIn("For a text= or role= target it also raises when several match", script_runner.TARGET_MISS_HINT)
+        self.assertIn("do not replay the whole script", script_runner.TARGET_MISS_HINT)
+        # Other failed actions, and a read the script did not catch, keep the hint they had.
+        usual = ("Earlier operations may have taken effect. Inspect the page; do not replay the whole script. "
+                 "Run the remaining work in a new script.")
+        others = [("tab.click('e4')", "/api/click", {"error": "stale ref", "code": "stale_ref"}),
+                  ("tab.click('#send')", "/api/click", {"error": "Not actionable", "code": "not_actionable"}),
+                  ("tab.snapshot(target='#gone')", "/api/snapshot", missing),
+                  ("tab.wait_for(target='role=link[name=\"Next\"]', timeout=500)", "/api/wait-for-element", several)]
+        for call, route, failure in others:
+            with self.subTest(call=call):
+                result = await script_runner.run_python(call, Client({route: failure}), tab_id=7)
+                self.assertEqual(result["failed_operation"]["code"], failure["code"], result)
+                self.assertEqual(result["hint"], usual)
+        # The user's Pause keeps its own hint.
+        paused = {"error": "Paused", "code": "paused_by_user", "retryable": False}
+        result = await script_runner.run_python("tab.click('#send')", Client({"/api/click": paused}), tab_id=7)
+        self.assertEqual(result["hint"], script_runner.PAUSED_HINT)
+
+    async def test_a_script_checks_a_target_that_may_be_missing_with_a_wait_it_can_catch(self):
+        # #776: the pattern the hint names. A last page has no Next link: the loop ends, the rows
+        # it collected are returned, and no click is sent for the missing link.
+        pages = iter([{"ok": True, "found": True}, {"ok": True, "found": True},
+                      {"ok": False, "found": False, "error": "Timed out after 500ms waiting for the element"}])
+        client = Client({"/api/wait-for-element": lambda: next(pages), "/api/page-text": {"text": "Row"}})
+        code = ("rows = []\n"
+                "while True:\n"
+                "    rows.append(tab.text())\n"
+                "    try:\n        tab.wait_for(target='role=link[name=\"Next\"]', timeout=500)\n"
+                "    except KitsuneError:\n        break\n"
+                "    tab.click('role=link[name=\"Next\"]')\n"
+                "result = rows\n")
+        result = await script_runner.run_python(code, client, tab_id=7)
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(result["result"], ["Row", "Row", "Row"])
+        self.assertEqual([route for _, route, _ in client.calls].count("/api/click"), 2)
+        self.assertEqual(result["operations"][-1], {"route": "/api/wait-for-element", "status": "failed", "tab_id": 7})
+        # Several matches: the same wait raises ambiguous_target with the candidates, and the script picks one.
+        several = {"error": "2 elements match the selector; nothing was dispatched", "code": "ambiguous_target",
+                   "retryable": False, "state": {"matches": 2, "candidates": [
+                       {"ref": "e2", "role": "link", "name": "Next"}, {"ref": "e3", "role": "link", "name": "Next"}]}}
+        client = Client({"/api/wait-for-element": several})
+        code = ("try:\n    tab.wait_for(target='role=link[name=\"Next\"]', timeout=500)\n"
+                "except KitsuneError as error:\n"
+                "    result = [error.code, tab.click(error.result['state']['candidates'][0]['ref'])['ok']]\n")
+        result = await script_runner.run_python(code, client, tab_id=7)
+        self.assertEqual(result.get("result"), ["ambiguous_target", True], result)
+        self.assertEqual(client.calls[-1][2]["json"]["ref"], "e2")
 
     async def test_user_and_policy_outcomes_on_a_read_route_stop_even_a_catching_script(self):
         approval = {"reason": "approval", "detail": "tool_approval", "tool": "browser_snapshot"}
