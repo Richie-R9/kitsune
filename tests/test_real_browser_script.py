@@ -679,6 +679,8 @@ class RealBrowserScriptTests(harness.RealBrowserTestCase):
             self.assertTrue(stale.isError, stale)
             failed = json.loads(stale.content[0].text)
             self.assertEqual((failed["code"], failed["state"]["reason"]), ("stale_ref", "other_document"), failed)
+            # #783: only a script's error is reworded; the direct tool keeps the extension's.
+            self.assertEqual(failed["error"], "stale ref, call browser_snapshot again")
             same = failed["state"]["same_element"]
             self.assertEqual({**same, "ref": None}, {"ref": None, "role": "link", "name": "Bookmarks"})
             self.assertIn(f'The same link "Bookmarks" here is {same["ref"]}; retry with it.', failed["hint"])
