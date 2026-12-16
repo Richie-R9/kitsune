@@ -458,6 +458,9 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                         blocked.append({"operation": len(operations) - 1, **reply["warning"]})
                     if failed(reply) and (hint := _script_hint(reply)) is not None:
                         reply["hint"] = hint
+                    if failed(reply) and reply.get("code") == "stale_ref" and isinstance(reply.get("error"), str):
+                        # #783: the extension's error names the direct tool beside a hint in the script's terms.
+                        reply["error"] = reply["error"].replace("browser_snapshot", "tab.snapshot()")
                     delivered = reply if failed(reply) and _catchable(route, body, reply) else None
                     if failed(reply) and delivered is None:
                         if reply.get("code") == "needs_user":

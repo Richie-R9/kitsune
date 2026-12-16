@@ -47,6 +47,9 @@ PAGES = {
     # #615: wap-096's delete button.
     "/confirm": ("Jobs", """<button onclick="if (confirm('Delete this job offer?')) document.title = 'Deleted'">"""
                  "Delete</button>"),
+    # #783: a button the page removes without loading another document.
+    "/remove": ("Remove", """<button id=gone>Gone</button> <button onclick="document.getElementById('gone').remove()">"""
+                "Remove</button>"),
 }
 FLIPS = []  # /flip renames its field on every load
 
@@ -500,6 +503,9 @@ class RealBrowserScriptTests(harness.RealBrowserTestCase):
         failed = result["failed_operation"]
         self.assertEqual((failed["code"], failed["state"]["reason"], failed["state"]["ref"]),
                          ("stale_ref", "other_document", old), failed)
+        # #783: the error names the script's snapshot as its hint does, not the direct tool.
+        self.assertEqual(failed["error"], "stale ref, call tab.snapshot() again")
+        self.assertNotIn("browser_", failed["hint"])
         self.assertEqual([entry["status"] for entry in result["operations"]], ["ok", "failed"])
         self.assertNotIn("remapped", json.dumps(result))
         if same_role is None:
@@ -533,6 +539,23 @@ class RealBrowserScriptTests(harness.RealBrowserTestCase):
                     ref, result = await self.click_next_then(session, tab_id, old)
                     self.assert_stale(result, ref, same_role)
                     self.assertEqual(self.title(tab_id), "Page B")
+        self.run_scenario(run)
+
+    def test_stale_ref_of_a_removed_element_names_the_scripts_snapshot(self):
+        async def run(session, tab_id):
+            # #783: the error of a ref whose element the page removed, in the same document.
+            read = await session.call_tool("browser_run_python", {
+                "code": f"tab = browser.tab({tab_id}); tab.navigate({self.nav.origin + '/remove'!r}); result = tab.snapshot()"})
+            refs = dict(re.findall(r'- button "(\w+)" \[ref=(e\d+)\]', json.loads(read.content[0].text)["result"]))
+            ran = await session.call_tool("browser_run_python", {
+                "code": f"tab = browser.tab({tab_id}); tab.click({refs['Remove']!r}); tab.click({refs['Gone']!r})"})
+            self.assertTrue(ran.isError, ran)
+            failed = json.loads(ran.content[0].text)["failed_operation"]
+            self.assertEqual((failed["code"], failed["retryable"], failed["state"]["reason"], failed["state"]["ref"]),
+                             ("stale_ref", True, "element_removed", refs["Gone"]), failed)
+            self.assertEqual(failed["error"], "stale ref, call tab.snapshot() again")
+            self.assertEqual(failed["hint"],
+                             "The element was removed from the page; take a new tab.snapshot() and use its refs.")
         self.run_scenario(run)
 
     # -- #616: a stale field ref after returning to the same URL --------------

@@ -236,6 +236,36 @@ class ScriptRunnerTests(unittest.IsolatedAsyncioTestCase):
         result = await script_runner.run_python(code, Client({"/api/snapshot": other}), tab_id=7)
         self.assertEqual(result["result"], script_runner.OTHER_DOCUMENT_REF_HINT)
 
+    async def test_a_stale_ref_error_names_the_scripts_snapshot_like_its_hint(self):
+        # #783: the hint said tab.snapshot() while the error beside it said to call browser_snapshot.
+        direct = "stale ref, call browser_snapshot again"
+        root = Path(__file__).parent.parent.joinpath("extension")
+        for source in ("content/content.js", "background/background.js"):
+            self.assertIn(f"'{direct}'", root.joinpath(source).read_text(encoding="utf-8"),
+                          "the extension's stale_ref error is the text the script host rewrites")
+        same = {"ref": "e9", "role": "button", "name": "Save"}
+        for reason, state in (("other_document", {"same_element": same}), ("element_removed", {}),
+                              ("not_in_snapshot", {})):
+            with self.subTest(reason=reason):
+                stale = {"error": direct, "code": "stale_ref", "retryable": True,
+                         "hint": "Take a new browser_snapshot.", "state": {"reason": reason, "ref": "e3", **state}}
+                result = await script_runner.run_python("tab.click('e3')", Client({"/api/click": stale}), tab_id=7)
+                failure = result["failed_operation"]
+                self.assertEqual(failure["error"], "stale ref, call tab.snapshot() again")
+                self.assertNotIn("browser_", failure["error"] + failure["hint"])
+                # The rest of the error is the extension's: its code, retry safety and replacement candidate.
+                self.assertEqual({key: failure[key] for key in ("code", "retryable", "state")},
+                                 {key: stale[key] for key in ("code", "retryable", "state")})
+                # A read delivers the same text to the script as its exception.
+                code = "try:\n    tab.snapshot('e3')\nexcept KitsuneError as error:\n    result = str(error)"
+                result = await script_runner.run_python(code, Client({"/api/snapshot": stale}), tab_id=7)
+                self.assertTrue(result["result"].startswith("stale ref, call tab.snapshot() again [stale_ref]"), result)
+                self.assertNotIn("browser_", result["result"])
+        # Another failure's text is not a stale ref's: it stays as the extension worded it.
+        other = {"error": "No browser_snapshot yet", "code": "not_found", "retryable": False}
+        result = await script_runner.run_python("tab.click('#x')", Client({"/api/click": other}), tab_id=7)
+        self.assertEqual(result["failed_operation"]["error"], "No browser_snapshot yet")
+
     async def test_a_direct_navigate_left_rendering_warns_at_the_scripts_first_read_of_its_tab(self):
         # #682: the rendering state of a direct browser_tabs new or browser_navigate reaches the script.
         loading = {"text": "Loading...", "rendering": True, "placeholder": "Loading..."}
@@ -549,9 +579,10 @@ class ScriptRunnerTests(unittest.IsolatedAsyncioTestCase):
                 result = await script_runner.run_python("browser.tab(7).click('e334')", client)
                 self.assertEqual(result["code"], "script_operation_failed")
                 self.assertEqual(len(client.calls), 1)
-                # Only the hint is the script's own (#691).
+                # Only the hint (#691) and the error text (#783) are the script's own.
                 self.assertEqual(result["failed_operation"],
-                                 {**_stale("e334", same), "hint": script_runner.OTHER_DOCUMENT_REF_HINT})
+                                 {**_stale("e334", same), "error": "stale ref, call tab.snapshot() again",
+                                  "hint": script_runner.OTHER_DOCUMENT_REF_HINT})
                 self.assertEqual(result["operations"], [{"route": "/api/click", "status": "failed", "tab_id": 7}])
 
     async def test_followed_request_is_checked_like_any_other_and_never_followed_twice(self):
@@ -580,7 +611,8 @@ class ScriptRunnerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["code"], "script_operation_failed")
                 self.assertEqual(len(client.calls), 1)
                 self.assertEqual(result["failed_operation"],
-                                 {**_stale("e334", "e373"), "hint": script_runner.OTHER_DOCUMENT_REF_HINT})
+                                 {**_stale("e334", "e373"), "error": "stale ref, call tab.snapshot() again",
+                                  "hint": script_runner.OTHER_DOCUMENT_REF_HINT})
                 self.assertNotIn("remapped", result["operations"][0])
 
     async def test_ambiguous_target_hint_names_the_python_argument(self):
