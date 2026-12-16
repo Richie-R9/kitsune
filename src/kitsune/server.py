@@ -1713,10 +1713,10 @@ async def browser_run_python(
     query(selector: CSS, fields=None, limit=None: 50) -> list[dict].
     Actions -> dict; r['snapshot'] holds what changed, with refs (the new page after navigating):
     click(target); double_click; hover; drag(source, destination); fill(target, value) replaces;
-    type(target, text) appends; fill_form({target: value}); check(target, True);
-    select_option(target, value, by_text=False); press(key, target=None: the focused element);
-    scroll('down', 500, target=None); navigate(url); back(); close(); handle_dialogs(accept=True)
-    before a confirm to accept (else dismissed).
+    type(target, text) appends; check(target, True); select_option(target, value, by_text=False);
+    press(key, target=None: the focused element); navigate(url). No snapshot: fill_form({target: value});
+    scroll('down', 500, target=None); back(); close(); handle_dialogs(accept=True) before a confirm
+    to accept (else dismissed).
     wait_for(text= | text_gone= | target= | url=, timeout=10000) -> dict; raises TimedOut.
     Example: tab.fill('e12', 'Ada'); r = tab.click('e15'); result = r['snapshot'].
     A script that prints nothing and sets no result returns its last action's snapshot.

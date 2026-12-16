@@ -1001,6 +1001,8 @@ class Tab:
 
     def double_click(self, target: str, *, wait: bool = False, timeout: int = 10000, expect: dict | None = None,
                      first: bool = False, confirm: str | None = None) -> dict:
+        """Double-click an element with synthetic events. As after a click, the result's snapshot holds
+        what the page changed once it reacted (an editor a row opens), so no sleep is needed for it."""
         return self._action("/api/double-click", _action_target(target), wait=wait, timeout=timeout,
                             expect=expect, first=first, confirm=confirm)
 
@@ -1080,7 +1082,9 @@ class Tab:
     def scroll(self, direction: str = "down", amount: int = 500, *, target: str | None = None,
                expect: dict | None = None, first: bool = False, confirm: str | None = None) -> dict:
         """Scroll target, else the window: up, down, left or right by amount pixels, or to top or bottom.
-        scrolled_by is how far it moved."""
+        scrolled_by is how far it moved. Unlike click, the result has no snapshot and the scroll does
+        not wait for the page, so scrolling again and again stays quick: read what it brought into
+        view (a list that loads more) with tab.wait_for(...) or a snapshot."""
         return self._action("/api/scroll", {"direction": direction, "amount": amount, **_scope(target)},
                             expect=expect, first=first, confirm=confirm)
 

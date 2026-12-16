@@ -290,6 +290,35 @@ async function testASubmitReportsThePageItLoads() {
   within(handled.snapshotAt(), MIN, MIN + 150, 'quiet page');
 }
 
+async function testADoubleClickAndADragSettleAndAScrollDoesNot() {
+  // #774: a double-click and a drag return the delta of the page once it reacted, as a click does.
+  for (const command of [{ action: 'doubleClick', selector: '#row' }, { action: 'drag', from: '#card', to: '#done' }]) {
+    const late = harness({ mutatesUntil: MIN + 100 });
+    const result = await late.context.handleCommand({ ...command, tabId: 7 });
+    assert.equal(result.snapshot_delta, true, command.action);
+    assert.equal(result.snapshot, '- button "Go" [ref=s1e1]', command.action);
+    assert.equal(late.sent[0].deltaBaseline, true, command.action);
+    within(late.snapshotAt(), MIN + 100 + QUIET, MIN + 100 + QUIET + 150, `${command.action}, late change`);
+    const quiet = harness();
+    await quiet.context.handleCommand({ ...command, tabId: 7 });
+    within(quiet.snapshotAt(), MIN, MIN + 150, `${command.action}, quiet page`);
+    // Without a snapshot nothing waits, as for a click.
+    const off = harness();
+    const started = Date.now();
+    await off.context.handleCommand({ ...command, tabId: 7, includeSnapshot: false });
+    within(Date.now() - started, 0, 50, `${command.action}, no snapshot`);
+  }
+  // A scroll stays cheap, for a script that scrolls again and again: no baseline, no wait, no snapshot.
+  const h = harness({ mutatesUntil: MIN + 100 });
+  const started = Date.now();
+  const result = await h.context.handleCommand({ action: 'scroll', direction: 'down', amount: 500, tabId: 7 });
+  within(Date.now() - started, 0, 50, 'scroll');
+  assert.equal(result.ok, true);
+  assert.equal('snapshot' in result, false);
+  assert.deepEqual([h.sent[0].deltaBaseline, h.sent[0].settleWatch], [undefined, undefined]);
+  assert.deepEqual(h.sent.map(m => m.action), ['scroll']);
+}
+
 (async () => {
   await testQuietPageWaitsTheMinimum();
   await testHiddenTabsWaitForThrottledTimers();
@@ -304,5 +333,6 @@ async function testASubmitReportsThePageItLoads() {
   await testANavigatingClickReportsTheNewPage();
   await testANavigatingClickReturnsOncePageIsParsed();
   await testASubmitReportsThePageItLoads();
+  await testADoubleClickAndADragSettleAndAScrollDoesNot();
   console.log('action_settle: ok');
 })().catch(e => { console.error(e); process.exit(1); });

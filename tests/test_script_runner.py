@@ -868,6 +868,11 @@ class ScriptRunnerTests(unittest.IsolatedAsyncioTestCase):
              {**page, "submitted": "button", "navigated": {"url": "https://shop.example/cart", "title": "Cart"}},
              {"snapshot": page["snapshot"], "navigated": {"url": "https://shop.example/cart", "title": "Cart"}}),
             ("tab.navigate('https://shop.example/cart')", "/api/navigate", page, {"snapshot": page["snapshot"]}),
+            # #774: a double-click and a drag settle and return a delta like a click.
+            ("tab.double_click('e6')", "/api/double-click", DELTA,
+             {"snapshot": DELTA["snapshot"], "snapshot_delta": True}),
+            ("tab.drag('e6', 'e9')", "/api/drag", {**DELTA, "from": "e6", "to": "e9", "via": "html5"},
+             {"snapshot": DELTA["snapshot"], "snapshot_delta": True}),
         ]
         for code, route, reply, expected in cases:
             with self.subTest(code=code):
@@ -970,7 +975,8 @@ class ScriptRunnerTests(unittest.IsolatedAsyncioTestCase):
         declared = re.search(r"const POST_SNAPSHOT_ACTIONS = new Map\(\[(.*?)\]\);", source, re.S).group(1)
         routes = {"click": "/api/click", "type": "/api/type", "fill": "/api/fill", "selectOption": "/api/select-option",
                   "checkBox": "/api/check", "keypress": "/api/keypress", "submitForm": "/api/submit-form",
-                  "navigate": "/api/navigate", "hover": "/api/hover"}
+                  "navigate": "/api/navigate", "hover": "/api/hover", "doubleClick": "/api/double-click",
+                  "drag": "/api/drag"}
         # Only an action with a delta snapshot, or submitForm (#586), gets the settle and navigation
         # watch (runCommand). navigate, the other full one, waits for its own load. An action added
         # to the full set needs the same check.

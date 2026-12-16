@@ -1615,11 +1615,14 @@ function isRestrictedUrl(url) {
 
 // == Command Handler ==
 
-// Actions whose success returns a snapshot, and the tool named in a later stale_ref.
+// Actions whose success returns a snapshot, and the tool named in a later stale_ref. A double-click
+// and a drag are here like a click (#774): a page reacts to them a moment later too. A scroll is
+// not: it has no snapshot and no settle wait, so a script that scrolls again and again stays quick.
 const POST_SNAPSHOT_ACTIONS = new Map([
   ['click', 'browser_click'], ['type', 'browser_type'], ['fill', 'browser_type'],
   ['selectOption', 'browser_select_option'], ['checkBox', 'browser_check'], ['keypress', 'browser_press_key'],
   ['submitForm', 'browser_submit_form'], ['navigate', 'browser_navigate'], ['hover', 'browser_hover'],
+  ['doubleClick', 'browser_click'], ['drag', 'browser_drag'],
 ]);
 // These usually load another document, so their snapshot is full. The others return a delta
 // (see getSnapshot) unless the command passes snapshot: 'full'.

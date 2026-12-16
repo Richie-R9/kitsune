@@ -4,14 +4,18 @@ Opt-in and built on tests/real_browser_harness.py, which documents how to run it
 reacts to an action a moment later, as the pages in #348 do: a confirmation inside an open
 shadow root, a debounced autocomplete list, a status line after a slow request. The agent's
 tabs are hidden, where Firefox delays page timers to at least 1 s.
+#774: a double-click and a drag return such a delta too; a scroll returns none and does not wait.
 """
+import asyncio
 from http.server import BaseHTTPRequestHandler
 import re
 import time
 import unittest
 from urllib.parse import urlparse
 
+from kitsune import script_runner
 import real_browser_harness as harness
+from test_real_browser_unnamed_controls import _SuiteBridge
 
 PAGES = {
     # ui-shadow: the newsletter form is in an open shadow root; the confirmation follows the click.
@@ -64,6 +68,29 @@ for (const option of document.querySelectorAll('[role=option]')) option.onclick 
 </script>""",
     "/still": """<!doctype html><title>still</title><button onclick="void 0">아무 일 없음</button>
 <form><label>이메일 <input name=email></label><label><input type=checkbox name=weekly> 주간 소식</label></form>""",
+    # #774: a row that opens its editor a moment after a double-click, as a file list renames.
+    "/rename": """<!doctype html><meta charset="utf-8"><title>rename</title><ul><li id=row>Draft</li></ul><script>
+const row = document.getElementById('row');
+row.ondblclick = () => setTimeout(() => { row.innerHTML = '<input aria-label="Rename" value="Draft">'; }, 250);
+</script>""",
+    # #774: a board whose column takes the dropped card a moment after the drop, and says so.
+    "/board": """<!doctype html><meta charset="utf-8"><title>board</title>
+<ul id=todo aria-label="To do"><li id=card draggable=true>Task A</li></ul>
+<ul id=done aria-label="Done" style="min-height: 40px"></ul><p id=moved role=status></p><script>
+const done = document.getElementById('done');
+done.ondragover = event => event.preventDefault();
+done.ondrop = event => { event.preventDefault(); setTimeout(() => {
+  done.append(document.getElementById('card'));
+  document.getElementById('moved').textContent = 'Task A moved to Done';
+}, 250); };
+</script>""",
+    # #774: a list that adds rows a moment after it is scrolled to its end.
+    "/feed": """<!doctype html><meta charset="utf-8"><title>feed</title>
+<ul id=items style="margin: 0; padding: 0"><li style="height: 3000px">Row 1</li></ul><script>
+addEventListener('scroll', () => setTimeout(() => {
+  if (!document.getElementById('more')) document.getElementById('items').insertAdjacentHTML('beforeend', '<li id=more>Row 2</li>');
+}, 250), { once: true });
+</script>""",
 }
 SLOW_MS = 900
 # Well past the 4 s a delta waits for pending requests.
@@ -197,6 +224,63 @@ class RealBrowserActionSettleTests(harness.RealBrowserTestCase):
         self.assertIn(f'textbox "이메일" [ref={email}] [value="a@b.example"]', last["snapshot"])
         self.assertIn(f'checkbox "주간 소식" [ref={weekly}] [value="on" checked=true]', last["snapshot"])
         self.assertEqual(last.get("target_ref"), weekly)
+
+    # -- #774: a double-click and a drag settle like a click; a scroll does not ----------------
+
+    def test_an_editor_a_double_click_opens_a_moment_later_is_in_its_delta(self):
+        tab = self.open_tab(f"{self.site.origin}/rename")
+        result, _ = self.act("/api/double-click", {"tabId": tab, "selector": "#row"})
+        self.assertIs(result.get("snapshot_delta"), True, result)
+        self.assertRegex(result["snapshot"], r'textbox "Rename" \[ref=e\d+\] \[value="Draft"\]')
+        self.assertRegex(result.get("target_ref", ""), r"^e\d+$")
+        self.assertNotIn("no_visible_change", result)
+        # The editor's ref is one the next action takes.
+        ref = re.search(r'textbox "Rename" \[ref=(e\d+)\]', result["snapshot"]).group(1)
+        self.assert_ok(self.call("/api/fill", {"tabId": tab, "ref": ref, "value": "Final"}))
+        # Without a snapshot nothing waits, as for a click.
+        tab = self.open_tab(f"{self.site.origin}/rename")
+        plain, quick = self.act("/api/double-click", {"tabId": tab, "selector": "#row", "includeSnapshot": False})
+        self.assertNotIn("snapshot", plain)
+        self.assertLess(quick, 0.5)
+
+    def test_a_card_a_drop_moves_a_moment_later_is_in_the_drags_delta(self):
+        tab = self.open_tab(f"{self.site.origin}/board")
+        result, _ = self.act("/api/drag", {"tabId": tab, "from": "#card", "to": "#done"})
+        self.assertEqual(result.get("via"), "html5", result)
+        self.assertIs(result.get("snapshot_delta"), True, result)
+        self.assertIn('text "Task A moved to Done"', result["snapshot"])
+        self.assertNotIn("no_visible_change", result)
+        # What was dragged is the delta's target, as what was clicked is a click's.
+        self.assertRegex(result.get("target_ref", ""), r"^e\d+$")
+        self.assertIn(f'- li "Task A" [ref={result["target_ref"]}]', result["snapshot"])
+
+    def test_a_scroll_returns_no_snapshot_and_does_not_wait(self):
+        tab = self.open_tab(f"{self.site.origin}/feed")
+        result, elapsed = self.act("/api/scroll", {"tabId": tab, "direction": "bottom"})
+        self.assertNotIn("snapshot", result)
+        self.assertNotIn("snapshot_delta", result)
+        self.assertLess(elapsed, 0.5, "a scroll does not wait for the page")
+        # What it loads is read with a wait, as the Python API's scroll says.
+        self.assert_ok(self.call("/api/wait-for-text", {"tabId": tab, "text": "Row 2", "timeout": 5000}))
+
+    def test_a_script_reads_a_double_clicks_and_a_drags_snapshot_and_a_scroll_has_none(self):
+        def run(tab, code):
+            return asyncio.run(script_runner.run_python(code, _SuiteBridge(self.call), tab_id=tab))
+
+        # A script that ends in a double-click returns what it changed, as one that ends in a click does.
+        renamed = run(self.open_tab(f"{self.site.origin}/rename"), "tab.double_click('#row')")
+        self.assertTrue(renamed.get("ok"), renamed)
+        self.assertEqual(renamed["result"]["last_action"], "/api/double-click")
+        self.assertIs(renamed["result"]["snapshot_delta"], True)
+        self.assertIn('textbox "Rename"', renamed["result"]["snapshot"])
+        moved = run(self.open_tab(f"{self.site.origin}/board"), "r = tab.drag('#card', '#done'); result = r['snapshot']")
+        self.assertTrue(moved.get("ok"), moved)
+        self.assertIn('text "Task A moved to Done"', moved["result"])
+        # A scroll's result has no snapshot, and a script that ends in one returns none.
+        feed = self.open_tab(f"{self.site.origin}/feed")
+        scrolled = run(feed, "r = tab.scroll('bottom'); result = ['snapshot' in r, r['ok']]")
+        self.assertEqual(scrolled.get("result"), [False, True], scrolled)
+        self.assertNotIn("result", run(feed, "tab.scroll('top')"))
 
 
 if __name__ == "__main__":

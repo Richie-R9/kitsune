@@ -414,10 +414,17 @@ content injection. Unobserved detach-and-reinsert of the same node is not tracke
 
 #### Post-action snapshots
 
-A successful `browser_click`, `browser_type` (`type`/`fill`), `browser_select_option`,
-`browser_check`, `browser_keypress` or `browser_hover` returns a delta: `snapshot_delta: true` and a
+A successful `browser_click` (also a double-click, `browser_double_click`), `browser_type`
+(`type`/`fill`), `browser_select_option`, `browser_check`, `browser_keypress`, `browser_hover` or
+`browser_drag` returns a delta: `snapshot_delta: true` and a
 `snapshot` with only the lines the action changed, in document order under their
-ancestors. Right before acting, the content script records the page's snapshot lines;
+ancestors. A double-click and a drag return one like a click (#774): a page reacts to them a
+moment later too, and a drag's target is what was dragged. A scroll
+(`browser_scroll`) returns no snapshot and waits for nothing, so that scrolling again and again
+stays quick; read what it brought into view with a snapshot or a wait. Nor do `browser_form_fill`,
+`browser_focus` and `browser_blur` return one.
+
+Right before acting, the content script records the page's snapshot lines;
 afterwards the delta lists the acted-on target and every line that record lacks: new or
 newly shown elements (an opened menu's options, a toast, autocomplete suggestions) and
 elements whose name, value or state changed. A popup the action opened is listed even when
