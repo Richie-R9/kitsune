@@ -893,7 +893,8 @@
     const respond = result => sendResponse(withActionDialogs(msg.dialogsSince,
       withVisibility(msg.action, withRoleHint(msg, withSnapshotStateResolution(msg, result)))));
     try {
-      if (['click', 'type', 'fill', 'selectOption', 'checkBox', 'keypress', 'submitForm'].includes(msg.action)) {
+      if (['click', 'doubleClick', 'drag', 'type', 'fill', 'selectOption', 'checkBox', 'keypress',
+        'submitForm'].includes(msg.action)) {
         lastActedElement = null;
       }
       // Found/not-found on any selector-taking tool is a value oracle too, so
@@ -6416,6 +6417,7 @@
     const r = el.getBoundingClientRect();
     const init = { bubbles: true, cancelable: true, composed: true, view: el.ownerDocument?.defaultView || window,
       clientX: r.x + r.width/2, clientY: r.y + r.height/2, button: 0, ...modifierFlags(modifiers) };
+    lastActedElement = el;
     watchPopups(el);
     for (const type of ['mousedown', 'mouseup', 'click', 'mousedown', 'mouseup', 'click']) {
       el.dispatchEvent(new MouseEvent(type, init));
@@ -6800,6 +6802,8 @@
     const to = resolveTarget(toSel, null, { first, pointer: true });
     if (!from) return notFound('from element not found');
     if (!to) return notFound('to element not found');
+    // The delta after a drag lists what was dragged, as a click's lists what was clicked (#774).
+    lastActedElement = from;
     const [fx, fy] = dragPoint(from, fromOffset);
     const [tx, ty] = dragPoint(to, toOffset);
     // With an offset the result names the press and release points in the viewport. They also tell

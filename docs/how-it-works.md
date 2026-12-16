@@ -33,11 +33,12 @@ Instead of dumping raw HTML, Kitsune builds a compact, accessibility-style DOM t
 
 ## Post-action snapshots
 
-Every action returns a bounded snapshot (up to 4,000 characters) showing what happened:
+Most actions return a bounded snapshot (up to 4,000 characters) showing what happened:
 
-- **Clicks, typing, and edits** return a compact delta showing the target and what changed, including `- removed: …` lines for elements that disappeared.
+- **Clicks, double-clicks, drags, typing, and edits** return a compact delta showing the target and what changed, including `- removed: …` lines for elements that disappeared.
 - **Opened menus or dialogs** are also returned under `opened_popup` with their items' refs ([Opened popups](api-reference.md#opened-popups)).
 - **Form submits and navigations** return a full snapshot.
+- **Scrolls** return no snapshot and wait for nothing, so repeated scrolling stays quick.
 
 You can customize this behavior with `KITSUNE_POST_ACTION_SNAPSHOT` in the bridge environment
 ([Post-action snapshots](api-reference.md#post-action-snapshots)).

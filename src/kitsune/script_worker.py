@@ -23,9 +23,10 @@ _UNBOUND_CALL = re.compile(r"(Browser|Tab)\.([A-Za-z]\w*)\(\) ")
 # once the page settled: a delta of what the action changed, or the page it loaded. Reads and
 # waits are not listed, though /api/snapshot replies have a snapshot key too. /api/submit-form
 # waits for the page its submit loads (#586); its snapshot is returned only with navigated.
+# Not listed either (#774): /api/scroll, /api/form-fill, /api/back, which return no snapshot.
 SNAPSHOT_ACTION_ROUTES = frozenset({
-    "/api/click", "/api/type", "/api/fill", "/api/select-option", "/api/check", "/api/keypress",
-    "/api/navigate", "/api/hover", "/api/submit-form"})
+    "/api/click", "/api/double-click", "/api/drag", "/api/type", "/api/fill", "/api/select-option",
+    "/api/check", "/api/keypress", "/api/navigate", "/api/hover", "/api/submit-form"})
 # The snapshot and the fields that say what it is: a delta or a full page, cut or whole.
 _SNAPSHOT_FIELDS = ("snapshot", "snapshot_delta", "no_visible_change", "snapshot_truncated", "snapshot_hint",
                     "navigated")

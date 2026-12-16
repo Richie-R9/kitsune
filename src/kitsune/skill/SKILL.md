@@ -47,7 +47,7 @@ read a known region or a bounded list first, then snapshot the section you found
 **Act.** Targets are refs (`e12`), CSS, or `text=` and `role=` selectors. A write needs exactly
 one match, else `ambiguous_target`; `first=True` takes the first. `fill` replaces a value,
 `type` appends. Other actions: `click`, `fill_form`, `select_option`, `check`, `press`, `hover`,
-`scroll`, `navigate`, `back`.
+`scroll`, `navigate`, `back`. Of these, `scroll`, `fill_form` and `back` return no snapshot.
 
 **Verify.** An action returns what it changed, with refs, in `r['snapshot']`. `ok: True` only
 means the action was dispatched. Pass `expect={"text": "Saved"}` to fail with

@@ -74,9 +74,13 @@ INSTRUCTIONS_BUDGETS = {"legacy": 590, "code-first": 430}
 # tools/list, browser_tabs lists only the handoff request (731 -> 513), and browser_run_python says how
 # a script returns an image (+1 net): 2,841 at session start and 4,356 after a stop, each with the same
 # 77 characters of headroom.
+# #774: browser_run_python's sheet says which actions return no snapshot (". No snapshot:" before
+# fill_form, scroll, back, close and handle_dialogs, +13): it gave every action r['snapshot'], and a
+# script that read it after one of those failed. 2,854 and 4,369, within the totals (64 characters
+# left); the per-tool budget rises by those 13, with the 2 characters of headroom it had.
 CODE_FIRST_TOTAL_BUDGET = 2_918
 CODE_FIRST_AFTER_STOP_BUDGET = 4_433
-CODE_FIRST_TOOL_BUDGET = 2_330  # any single code-first tool; browser_run_python is the largest
+CODE_FIRST_TOOL_BUDGET = 2_343  # any single code-first tool; browser_run_python is the largest
 
 
 def _compact(value) -> int:

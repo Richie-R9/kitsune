@@ -71,7 +71,7 @@ result = tab.snapshot()
     ```
 
     `preview=True` downscales captures over ~950,000 base64 characters to JPEG (matching `browser_take_screenshot`), avoiding oversized client payloads.
-- **Automatic last-action snapshot:** If a script prints nothing and leaves `result` unassigned (`result = None` counts as assigned), Kitsune automatically returns the post-action snapshot of its last successful action (`click`, `type`, `fill`, `select_option`, `check`, `press`, `hover`, `navigate`, or a navigating `submit_form`):
+- **Automatic last-action snapshot:** If a script prints nothing and leaves `result` unassigned (`result = None` counts as assigned), Kitsune automatically returns the post-action snapshot of its last successful action (`click`, `double_click`, `drag`, `type`, `fill`, `select_option`, `check`, `press`, `hover`, `navigate`, or a navigating `submit_form`):
   `{"last_action": "/api/click", "snapshot": "…", "snapshot_delta": true}` along with its [post-action metadata](api-reference.md#post-action-snapshots). Nothing is auto-returned after reads, waits, non-navigating submits, pending navigations, or `KITSUNE_POST_ACTION_SNAPSHOT=full`.
 - **Keeping output bounded:** Filter long pages in Python before returning:
 
@@ -275,7 +275,7 @@ first). `click` and `hover` treat duplicate links pointing to the same URL—or 
 **Action behavior notes:**
 
 - **Dispatched ≠ succeeded:** `ok: True` only means the event was dispatched. Pass `expect={"text": "Saved"}` to verify the outcome (`outcome_not_observed` on mismatch; [Action outcomes](api-reference.md#action-outcomes)), and `wait=True` to wait until the target is actionable ([Actionability wait](api-reference.md#actionability-wait)).
-- **Rich return values:** Actions include `opened_tabs`, `opened_popup` on clicks/hovers ([Opened popups](api-reference.md#opened-popups)), and a delta `snapshot` with refs ([Post-action snapshots](api-reference.md#post-action-snapshots))—avoid extra full `snapshot()` calls when the delta is enough.
+- **Rich return values:** Actions include `opened_tabs`, `opened_popup` on clicks/hovers ([Opened popups](api-reference.md#opened-popups)), and a delta `snapshot` with refs ([Post-action snapshots](api-reference.md#post-action-snapshots))—avoid extra full `snapshot()` calls when the delta is enough. `scroll`, `fill_form`, `back`, `close` and `handle_dialogs` return no `snapshot`: a scroll does not wait for the page, so read what it brought into view with `wait_for` or a snapshot.
 - **Rendering warnings:** If a `navigate`, `new_tab`, or click leaves the page still rendering (empty body, `Loading...`, or `aria-busy`), the result notes `rendering` and emits a one-time warning suggesting `wait_for(content=True)` on the next read (suppressed if you call `wait_for` first or the page finishes rendering before the read).
 
 ### Editing and focus
