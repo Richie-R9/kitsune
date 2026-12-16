@@ -4056,13 +4056,17 @@ function followsSameLink(action, params, tabId) {
   return params.followSameLink === true && writesTab(action, params) &&
     ownsTab(tabId, params.ownerId, params.sessionId) && !handoffs.has(tabId);
 }
-async function withSameElement(tabId, error, label, authorization, followable) {
+// removed (#778): the page's ref of an element it removed without loading another document, as an
+// SPA that renders a sidebar again does. The one element with the label is then named only when
+// it is under the same lines as the removed one was (content.js sameElement), and never followed:
+// the element is another node, so the agent decides.
+async function withSameElement(tabId, error, label, authorization, followable, removed) {
   let timer;
   try {
     const deadline = Date.now() + SAME_ELEMENT_TIMEOUT_MS;
     const lookup = (async () => {
       await ensureContentScript(tabId, deadline, 0, authorization);
-      return browser.tabs.sendMessage(tabId, { action: 'sameElement', label }, TOP_FRAME);
+      return browser.tabs.sendMessage(tabId, { action: 'sameElement', label, ...(removed ? { removed } : {}) }, TOP_FRAME);
     })();
     const found = await Promise.race([lookup,
       new Promise(resolve => { timer = setTimeout(() => resolve(null), SAME_ELEMENT_TIMEOUT_MS); })]);
@@ -4071,7 +4075,9 @@ async function withSameElement(tabId, error, label, authorization, followable) {
     const role = label.slice(0, label.indexOf(' "'));
     const follow = !!followable && (role === 'link' ? typeof followable.href === 'string' && found.href === followable.href
       : FOLLOWED_FIELD_ROLES.has(role) && sameField(followable, found));
-    return { ...error, hint: `${error.hint} The same ${label} here is ${ref}; retry with it.`,
+    const offer = removed ? `The page lists one ${label} where it was: ${ref}; retry with it if it is the element you meant.`
+      : `The same ${label} here is ${ref}; retry with it.`;
+    return { ...error, hint: `${error.hint} ${offer}`,
       state: { ...error.state, same_element: { ref, role, name: JSON.parse(label.slice(role.length + 1)),
         ...(follow ? { follow: true } : {}) } } };
   } catch {
@@ -4184,7 +4190,8 @@ function compactContentRefs(action, response, tabId, params) {
       }
       if (key === 'snapshot' && typeof item === 'string') {
         // Each line's `role "name"` stays with its alias (#459); aliases exist on the converting pass.
-        for (const [, label, ref] of item.matchAll(/^ *- ([^"\n]+ "(?:[^"\\]|\\.)*") \[ref=(s\d+e\d+)\]/gm)) {
+        // A delta's `- removed: role "name"` line is not the ref's label: the ref keeps the one it had (#778).
+        for (const [, label, ref] of item.matchAll(/^ *- (?!removed: )([^"\n]+ "(?:[^"\\]|\\.)*") \[ref=(s\d+e\d+)\]/gm)) {
           const entry = shortRefs.get(convert(ref));
           if (entry) entry.label = label;
         }
@@ -4363,7 +4370,13 @@ async function forwardToContent(action, params) {
     const fields = action === 'getSnapshot' && !frameId && Array.isArray(response.fields) ? response.fields : [];
     const documentUrl = response.documentUrl;
     if (action === 'getSnapshot') { delete response.hrefs; delete response.fields; delete response.documentUrl; }
-    const result = await compactContentRefs(action, response, tabId, params);
+    let result = await compactContentRefs(action, response, tabId, params);
+    // A removed element's ref (#778): the top document's, and one a snapshot line listed.
+    const removed = result.code === 'stale_ref' && result.state?.reason === 'element_removed' && !frameId
+      ? shortRefs.get(result.state.ref) : null;
+    if (removed?.tabId === tabId && removed.label) {
+      result = await withSameElement(tabId, result, removed.label, params, undefined, removed.ref);
+    }
     for (const { ref, href } of hrefs) {
       const entry = shortRefs.get(publicRefs.get(`${tabId}:${ref}`));
       if (entry) entry.href = href;

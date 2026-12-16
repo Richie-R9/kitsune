@@ -363,6 +363,20 @@ from, so retry with its ref only if it is the element you meant. With no or seve
 elements, a page listing a readable cross-origin frame, or no answer within 2 s, the error
 is unchanged.
 
+A ref can fail as `element_removed` because the page rendered that part again without loading
+another document, as a single-page app does with a sidebar or a list: the node is gone and
+another one stands in its place (#778). If a snapshot line listed the ref and the page now lists
+exactly one element with that line's role and name, under the same lines as the removed one was
+(each ancestor line's role and name, up to the top of the page), `state.same_element` is
+`{ref, role, name}` for that element and the hint names it:
+`The page lists one button "Inbox" where it was: e14; retry with it if it is the element you meant.`
+Nothing is sent to that element, and a script does not follow it: it is another node, so you
+decide. The error is unchanged when no element or several have that role and name, when the one
+that has them is elsewhere on the page (a `button "Delete"` that is now only in a dialog), when
+a line above it has another name (`navigation "Inbox (3)"` became `"Inbox (2)"`), for a ref
+inside a cross-origin frame, and in the cases above. A ref that only a scoped snapshot listed is
+compared up to that snapshot's scope, and the scope's own line is never offered.
+
 A `browser_run_python` script follows one such ref instead of failing: a link's ref from the
 tab's own earlier document, on a tab the client owns that no user handed over, when that one
 element is a link with the same destination (a web URL; not an empty or `#` href). The action
@@ -396,7 +410,8 @@ Recovering without repeating a consequential action:
   (unknown/unissued alias) and `other_document`. Observe the intended tab/document
   again and select its current node; do not infer that a replacement is the old node.
   An `other_document` error's `state.same_element`, when present, already names the one
-  element there with the same role and name.
+  element there with the same role and name; an `element_removed` error's names the one
+  that is where the removed element was.
   Newer observations alone do not cause stale refs; no `latestObservation` or
   `currentRef` substitution is needed or returned.
 - To get refs after a successful write, use its `snapshot`/`target_ref` (with
@@ -639,7 +654,7 @@ only `error`. MCP tools return these failures with `isError: true` (see
 | `key_denied` | `browser_trusted_press_key` was asked for a chord that closes, quits or leaves the browser (`Meta+Q`, `Meta+W`, `Meta+Tab`, ...); nothing was pressed | false |
 | `not_actionable` | An [actionability wait](#actionability-wait) timed out on a target that exists but never rendered (`state.reason: "not_rendered"`, `timeoutMs`, `elapsed`); nothing was dispatched | true |
 | `unsupported_selector` | Unsupported/invalid syntax was rejected before dispatch (see [Target selectors](#target-selectors)); `state.selector` echoes the selector and `hint` names that method's accepted forms. Actions, scoped snapshots, element screenshots and element waits use the shared target resolver; query rejects invalid native CSS without accepting the resolver's extended forms | false |
-| `stale_ref` | The ref is no longer valid; `state.reason` is `element_removed`, `not_in_snapshot` (unknown/unissued ref), or `other_document` (the tab navigated, or the ref came from another tab; `state.same_element` then names the one element there with the ref's role and name, if exactly one) | true |
+| `stale_ref` | The ref is no longer valid; `state.reason` is `element_removed` (`state.same_element` then names the one element with the ref's role and name where the removed one was, if exactly one), `not_in_snapshot` (unknown/unissued ref), or `other_document` (the tab navigated, or the ref came from another tab; `state.same_element` then names the one element there with the ref's role and name, if exactly one) | true |
 | `navigating` | The tab is loading: a `not_found`/`stale_ref` while loading (`state.cause`), or the page unloaded while handling the command. Also a page that refused the content script within 5 s of a wake or reload without an error status, or whose 2xx response arrived only while the command waited for it: it may be an old document about to be replaced | true before dispatch; false for writes after |
 | `tab_closed` | The target tab no longer exists | true |
 | `tab_unloaded` | The tab is discarded and its page cannot be reached; use `browser_wake_tab`. Reads wake it themselves (#449), so writes report it | true |

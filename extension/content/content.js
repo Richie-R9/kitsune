@@ -361,6 +361,11 @@
   // IDs only: preserve element_removed after pruning without retaining detached nodes.
   // Like refMap, this belongs to this document/injection, never a later generation.
   const removedRefs = new Set();
+  // The lines a listed ref's element was under (#778): its ancestors' `role "name"`, nearest
+  // first, one per line, as the last snapshot that listed the ref had them. partial: a scoped
+  // snapshot, which has the lines up to its scope only. Strings, like removedRefs: a removed
+  // element's place stays known without its node.
+  const refContexts = new Map();
   let refCounter = 0;
   let lastActedElement = null;
   // The element the last hover pointed at. A real pointer would still be inside its ancestors,
@@ -815,7 +820,7 @@
       'openedPopup':           () => takeOpenedPopup(),
       'fill':                  () => fillFieldSafe(msg.selector, msg.value, msg.first),
       'find':                  () => findElements(msg.query),
-      'sameElement':           () => sameElement(msg.label),
+      'sameElement':           () => sameElement(msg.label, msg.removed),
       // @kitsune-dev-only:start
       'executeJS':             () => settingsReachable() ? settingsRefusal() : executeJS(msg.code, msg.selector),
       'waitForResult':         () => settingsReachable() ? settingsRefusal()
@@ -1999,7 +2004,9 @@
       }
     }
     visit(root, 0);
-    if (mode === 'labels') return entries.filter(entry => entry.el);
+    if (mode === 'labels') {
+      return Object.assign(entries.filter(entry => entry.el), { above: entry => linesAbove(entries, entry) });
+    }
 
     const record = () => {
       const signatures = new Map();
@@ -2246,10 +2253,16 @@
       }
       truncated = kept.size < entries.length;
     }
+    const partial = root !== document.body, contexts = new Map();
     for (const entry of selected) {
       if (entry.ref) {
         refMap[entry.ref] = entry.el || entry.source;
         elementRefs.set(entry.el || entry.source, entry.ref);
+        // A whole-page snapshot's lines are not replaced by a later scoped one's, which has fewer.
+        if (entry.el && !(partial && refContexts.get(entry.ref)?.partial === false)) {
+          if (!contexts.has(entry.parent)) contexts.set(entry.parent, { above: linesAbove(entries, entry), partial });
+          refContexts.set(entry.ref, contexts.get(entry.parent));
+        }
       }
     }
     let snapshot = selected.map(entry => entry.line).join('\n');
@@ -2291,17 +2304,32 @@
   // ref from another document (#459). A readable cross-origin frame's elements are not seen
   // here, so a page listing one has no answer, as has a label with no or several elements.
   // href: that element's destination when it is a link with one (linkDestination).
-  function sameElement(label) {
+  // removed: a ref of this document whose element the page removed (#778). The one element is
+  // then the answer only where the removed one was: under the same lines (refContexts), all of
+  // them, or those a scoped snapshot had, which must be at least one.
+  function sameElement(label, removed) {
     const entries = getSnapshot(undefined, false, null, null, false, undefined, 'labels', false, false);
     if (entries.some(entry => entry.frameId)) return {};
     const matches = entries.filter(entry => entry.label === label);
     if (matches.length !== 1) return {};
+    if (removed !== undefined) {
+      const before = refContexts.get(removed), now = entries.above(matches[0]);
+      if (!before || !(before.partial ? before.above && (now === before.above || now.startsWith(before.above + '\n'))
+        : now === before.above)) return {};
+    }
     const field = fieldIdentity(matches[0].el);
     return { ref: issueRef(matches[0].el), ...(linkDestination(matches[0]) ? { href: matches[0].href } : {}),
       ...(field ? { field, documentUrl: documentUrl() } : {}) };
   }
 
   const documentUrl = () => window.location?.href ?? globalThis.location?.href;
+
+  // The `role "name"` of every line a snapshot entry is under, nearest first, one per line (#778).
+  function linesAbove(entries, entry) {
+    const labels = [];
+    for (let i = entry.parent; i >= 0; i = entries[i].parent) if (entries[i].label) labels.push(entries[i].label);
+    return labels.join('\n');
+  }
 
   // What tells a native field apart beyond its `role "name"` (#616): a script's stale field ref is
   // followed only to a field with the same identity, in a document at the same URL.
