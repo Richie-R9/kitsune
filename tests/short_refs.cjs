@@ -21,21 +21,22 @@ class Element {
 
 // buttons: the names of the page's buttons; the first is `button`. frame: the page also shows
 // a cross-origin frame its own content script reads. links: the page's [name, href] links.
-function content(buttons = ['Act'], { frame = false, links = [] } = {}) {
+// children: the body's elements instead of all of those; #scope selects the first.
+function content(buttons = ['Act'], { frame = false, links = [], children = null } = {}) {
   const [button, ...others] = buttons.map(name => new Element('BUTTON', name));
   const anchors = links.map(([name, href]) => Object.assign(new Element('A', name, { href }),
     { href: new URL(href, 'https://example.com/page').href }));
   const input = Object.assign(new Element('INPUT', '', { 'aria-label': 'Email' }),
     { type: 'text', value: '', id: 'email' });
   const frames = frame ? [Object.assign(new Element('IFRAME'), { contentDocument: null })] : [];
-  const body = new Element('BODY', '', {}, [button, ...others, input, ...anchors, ...frames]);
+  const body = new Element('BODY', '', {}, children || [button, ...others, input, ...anchors, ...frames]);
   let listener;
   const context = vm.createContext({
     console, URL, crypto: webcrypto, setTimeout,
     KeyboardEvent: class { constructor(type, options) { Object.assign(this, { type }, options); } }, CSS: { escape: x => x },
     window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
     document: { body, getElementById: () => null,
-      querySelector: selector => selector === '#act' ? button : null,
+      querySelector: selector => selector === '#act' ? button : selector === '#scope' ? body.children[0] : null,
       querySelectorAll: selector => selector === 'input, select, textarea' ? [input]
         : selector === 'button' || selector === '#act' ? [button] : [],
     },
@@ -193,6 +194,116 @@ async function sameLinkFollowed() {
   // Two links with that name: no same element at all.
   docs[1] = page('/b', ...nav);
   assert.equal((await stale(old.Bookmarks)).state.same_element, undefined);
+}
+
+// #778: a ref whose element the page removed without loading another document (an SPA that
+// rendered its sidebar again). When the page lists exactly one element with the ref's role and
+// name, under the same ancestor lines as the snapshot that listed the ref, the error offers its
+// ref. Nothing is sent to that element and nothing is followed.
+async function removedRefOffers() {
+  const button = name => new Element('BUTTON', name);
+  const link = (name, href) => Object.assign(new Element('A', name, { href }),
+    { href: new URL(href, 'https://example.com/page').href });
+  const put = (parent, ...children) => {
+    parent.children.forEach(child => { child.isConnected = false; });
+    parent.children = children;
+    children.forEach(child => { child.parentElement = parent; child.isConnected = true; });
+  };
+  const page = () => {
+    const nav = new Element('NAV', '', { 'aria-label': 'Channels' }, [button('Inbox'), button('Drafts'), link('Help', '/help')]);
+    const main = new Element('MAIN', '', {}, [button('Send')]);
+    const doc = content([], { children: [nav, main] });
+    return { ...doc, nav, main };
+  };
+  const removed = (ref, tabId = 1) => ({ error: 'stale ref, call browser_snapshot again', code: 'stale_ref',
+    retryable: true, hint: 'The element was removed from the page; take a new browser_snapshot and use its refs.',
+    state: { reason: 'element_removed', ref, tabId } });
+  const refOf = (snapshot, role, name) => snapshot.match(new RegExp(`${role} "${name}" \\[ref=(e\\d+)\\]`))[1];
+  const docs = { 1: page() };
+  const s = background(docs, {}, { ownsTab: () => true, handoffs: new Map(), writesTab: action => action === 'focusElement' });
+  const first = (await s.send('getSnapshot')).snapshot;
+  assert.match(first, /^- navigation "Channels" \[ref=e\d+\]\n  - button "Inbox" \[ref=e\d+\]/);
+  const old = Object.fromEntries([['button', 'Inbox'], ['button', 'Drafts'], ['link', 'Help'], ['button', 'Send']]
+    .map(([role, name]) => [name, refOf(first, role, name)]));
+
+  // The page renders the sidebar again: new nodes with the same names in the same place.
+  const inPage = (await docs[1].send({ action: 'getSnapshot' })).snapshot.match(/button "Inbox" \[ref=(s\d+e\d+)\]/)[1];
+  put(docs[1].nav, button('Inbox'), button('Drafts'), link('Help', '/help'));
+  // The delta of the action that did it names the removed button by its ref. That line is not
+  // the ref's label, which stays the one its own line had.
+  const live = docs[1];
+  docs[1] = { send: async () => ({ snapshot: `- removed: button "Inbox" [ref=${inPage}]` }) };
+  assert.equal((await s.send('getSnapshot')).snapshot, `- removed: button "Inbox" [ref=${old.Inbox}]`);
+  docs[1] = live;
+  let before = s.sent.length;
+  const offered = await s.send('focusElement', { selector: old.Inbox });
+  const same = offered.state.same_element?.ref;
+  assert.match(same, /^e\d+$/);
+  assert.notEqual(same, old.Inbox);
+  const plain = removed(old.Inbox);
+  assert.deepEqual(offered, { ...plain,
+    hint: `${plain.hint} The page lists one button "Inbox" where it was: ${same}; retry with it if it is the element you meant.`,
+    state: { reason: 'element_removed', ref: old.Inbox, same_element: { ref: same, role: 'button', name: 'Inbox' }, tabId: 1 } });
+  assert.deepEqual(s.sent.slice(before).map(msg => msg.action), ['focusElement', 'sameElement']);
+  assert.equal(docs[1].nav.children[0].focused, undefined, 'the matched element is not acted on');
+  // The offered ref is the one a snapshot lists, and acts.
+  assert.equal(refOf((await s.send('getSnapshot')).snapshot, 'button', 'Inbox'), same);
+  assert.equal((await s.send('focusElement', { selector: same })).ok, true);
+  assert.equal(docs[1].nav.children[0].focused, true);
+  // A script's write is not sent again by itself, though the link leads where it led (#572 follows
+  // only a ref of another document); a read gets the same offer.
+  const help = await s.send('focusElement', { selector: old.Help, followSameLink: true });
+  assert.deepEqual(Object.keys(help.state.same_element), ['ref', 'role', 'name']);
+  assert.equal(docs[1].nav.children[2].focused, undefined);
+  assert.deepEqual((await s.send('waitForElement', { selector: old.Help, timeout: 0 })).state.same_element,
+    help.state.same_element);
+
+  // The error stays as it was, and nothing but the command and the lookup reaches the page, when:
+  const unchanged = async (ref, why) => {
+    before = s.sent.length;
+    assert.deepEqual(await s.send('focusElement', { selector: ref }), removed(ref), why);
+    assert.deepEqual(s.sent.slice(before).map(msg => msg.action), ['focusElement', 'sameElement'], why);
+  };
+  // the element was removed and nothing replaced it;
+  put(docs[1].main);
+  await unchanged(old.Send, 'removed without a replacement');
+  // several elements have its role and name, here or elsewhere on the page;
+  put(docs[1].nav, button('Inbox'), button('Drafts'), button('Drafts'));
+  await unchanged(old.Drafts, 'two in the same place');
+  put(docs[1].nav, button('Inbox'), button('Drafts'));
+  put(docs[1].main, button('Drafts'));
+  await unchanged(old.Drafts, 'one in the same place and one elsewhere');
+  // the one element with its role and name is somewhere else: under other lines,
+  put(docs[1].nav, button('Inbox'));
+  await unchanged(old.Drafts, 'the only one is under main, not the navigation');
+  // or under a line that now has another name.
+  put(docs[1].main);
+  put(docs[1].nav, button('Inbox'), button('Drafts'));
+  assert.match((await s.send('focusElement', { selector: old.Drafts })).state.same_element.ref, /^e\d+$/);
+  docs[1].nav.attrs['aria-label'] = 'Direct messages';
+  put(docs[1].nav, button('Inbox'), button('Drafts'));
+  await unchanged(old.Drafts, 'the navigation has another name');
+
+  // A ref only a scoped snapshot listed has the lines up to its scope: the same place as far as
+  // the agent saw it. The scope's own line, with nothing above it, is not offered.
+  docs[1] = page();
+  s.context.pruneShortRefs(1);
+  const scoped = (await s.send('getSnapshot', { selector: '#scope' })).snapshot;
+  assert.match(scoped, /^- navigation "Channels" \[ref=e\d+\]\n  - button "Inbox"/);
+  const inbox = refOf(scoped, 'button', 'Inbox'), channels = refOf(scoped, 'navigation', 'Channels');
+  put(docs[1].nav, button('Inbox'));
+  assert.match((await s.send('focusElement', { selector: inbox })).state.same_element.ref, /^e\d+$/);
+  const body = docs[1].nav.parentElement;
+  put(body, new Element('NAV', '', { 'aria-label': 'Channels' }, [button('Inbox')]), docs[1].main);
+  await unchanged(channels, 'the scope itself');
+
+  // A ref no snapshot line showed has no role and name to match: no lookup.
+  const plainPage = content();
+  const unlisted = background({ 1: plainPage });
+  const field = (await unlisted.send('getFormFields')).fields[0].ref;
+  plainPage.context.document.body.children.forEach(child => { child.isConnected = false; });
+  assert.deepEqual(await unlisted.send('focusElement', { selector: field }), removed(field));
+  assert.equal(unlisted.sent.some(msg => msg.action === 'sameElement'), false);
 }
 
 // #666: a browser_form_fill key that is a snapshot ref reaches the page expanded, as a target
@@ -467,6 +578,7 @@ async function main() {
 
   await sameElementOffers();
   await sameLinkFollowed();
+  await removedRefOffers();
   await formFillRefKeys();
   console.log('short refs: ok');
 }

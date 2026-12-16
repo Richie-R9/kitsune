@@ -51,6 +51,20 @@ PAGES = {
     # #783: a button the page removes without loading another document.
     "/remove": ("Remove", """<button id=gone>Gone</button> <button onclick="document.getElementById('gone').remove()">"""
                 "Remove</button>"),
+    # #778: a sidebar the page renders again without loading another document, as an SPA does.
+    "/spa": ("Channels", """<nav aria-label="Channels" id=side><ul>
+<li><button onclick="document.title = 'Inbox opened'">Inbox</button></li><li><button>Drafts</button></li></ul></nav>
+<main><h1>Inbox</h1><script>
+const side = document.getElementById('side'), drafts = () => side.querySelectorAll('li')[1];
+const again = () => { side.innerHTML = side.innerHTML; };
+</script>
+<button onclick="again()">Render again</button>
+<button onclick="side.replaceWith(side.cloneNode(true))">Replace it</button>
+<button onclick="drafts().after(drafts().cloneNode(true)); again()">Add a folder</button>
+<button onclick="drafts().remove(); again()">Remove a folder</button>
+<button onclick="drafts().remove(); again(); document.querySelector('section').innerHTML = '<button>Drafts</button>'">Move a folder</button>
+<button onclick="side.setAttribute('aria-label', 'Direct messages'); again()">Switch</button>
+<section></section></main>"""),
     # #776: a list of three pages, the last without a Next link, and a page with two of them.
     "/rows1": ("Rows 1", '<ul><li>Row 1</li><li>Row 2</li></ul><a href="/rows2">Next</a>'),
     "/rows2": ("Rows 2", '<ul><li>Row 3</li><li>Row 4</li></ul><a href="/rows1">Previous</a> <a href="/rows3">Next</a>'),
@@ -562,6 +576,107 @@ class RealBrowserScriptTests(harness.RealBrowserTestCase):
             self.assertEqual(failed["error"], "stale ref, call tab.snapshot() again")
             self.assertEqual(failed["hint"],
                              "The element was removed from the page; take a new tab.snapshot() and use its refs.")
+        self.run_scenario(run)
+
+    # -- #778: a ref whose element the page rendered again --------------
+
+    REMOVED_HINT = "The element was removed from the page; take a new tab.snapshot() and use its refs."
+
+    async def rendered_again(self, session, tab_id, render, name):
+        """A script that reads /spa, then one that clicks its render button and the old ref of button name."""
+        read = await session.call_tool("browser_run_python", {
+            "code": f"tab = browser.tab({tab_id}); tab.navigate({self.nav.origin + '/spa'!r}); result = tab.snapshot()"})
+        snapshot = json.loads(read.content[0].text)["result"]
+        self.assertRegex(snapshot, r'- navigation "Channels" \[ref=e\d+\]\n(?:  .*\n)*? +- button "Inbox"')
+        refs = dict(re.findall(r'- button "([^"]+)" \[ref=(e\d+)\]', snapshot))
+        ran = await session.call_tool("browser_run_python", {
+            "code": f"tab = browser.tab({tab_id}); tab.click({refs[render]!r}); tab.click({refs[name]!r})"})
+        self.assertTrue(ran.isError, ran)
+        result = json.loads(ran.content[0].text)
+        failed = result["failed_operation"]
+        self.assertEqual((failed["code"], failed["state"]["reason"], failed["state"]["ref"]),
+                         ("stale_ref", "element_removed", refs[name]), failed)
+        self.assertEqual([entry["status"] for entry in result["operations"]], ["ok", "failed"])
+        self.assertNotIn("remapped", json.dumps(result))
+        return refs[name], failed
+
+    def test_a_removed_ref_names_the_one_element_the_page_lists_where_it_was(self):
+        async def run(session, tab_id):
+            old, failed = await self.rendered_again(session, tab_id, "Render again", "Inbox")
+            same = failed["state"]["same_element"]
+            self.assertEqual({**same, "ref": None}, {"ref": None, "role": "button", "name": "Inbox"})
+            self.assertRegex(same["ref"], r"^e\d+$")
+            self.assertNotEqual(same["ref"], old)
+            self.assertEqual(failed["hint"], f'{self.REMOVED_HINT} The page lists one button "Inbox" where it was: '
+                                             f'{same["ref"]}; retry with it if it is the element you meant.')
+            # Nothing was clicked for the old ref; the offered one is the new button's.
+            self.assertEqual(self.title(tab_id), "Channels")
+            clicked = await session.call_tool("browser_run_python", {
+                "code": f"tab = browser.tab({tab_id}); tab.click({same['ref']!r}); result = tab.info()['title']"})
+            self.assertEqual(json.loads(clicked.content[0].text).get("result"), "Inbox opened", clicked)
+            # The whole sidebar is another node with the same name: its buttons are where they were.
+            old, failed = await self.rendered_again(session, tab_id, "Replace it", "Drafts")
+            self.assertEqual(failed["state"]["same_element"]["name"], "Drafts", failed)
+            self.assertNotEqual(failed["state"]["same_element"]["ref"], old)
+        self.run_scenario(run)
+
+    def test_a_removed_ref_without_one_element_where_it_was_fails_as_before(self):
+        async def run(session, tab_id):
+            # Two with its name, none, the only one elsewhere on the page, and its place renamed.
+            for render in ("Add a folder", "Remove a folder", "Move a folder", "Switch"):
+                with self.subTest(render=render):
+                    _, failed = await self.rendered_again(session, tab_id, render, "Drafts")
+                    self.assertNotIn("same_element", failed["state"])
+                    self.assertEqual(failed["hint"], self.REMOVED_HINT)
+            listed = await session.call_tool("browser_run_python", {"code": f"result = browser.tab({tab_id}).snapshot()"})
+            self.assertIn('navigation "Direct messages"', json.loads(listed.content[0].text)["result"])
+            # The moved one is there, once: its place is what differs.
+            await self.rendered_again(session, tab_id, "Move a folder", "Drafts")
+            listed = await session.call_tool("browser_run_python", {"code": f"result = browser.tab({tab_id}).snapshot()"})
+            snapshot = json.loads(listed.content[0].text)["result"]
+            self.assertEqual(snapshot.count('button "Drafts"'), 1)
+            self.assertRegex(snapshot, r'- main "" \[ref=e\d+\]\n(?:  .*\n)*  - button "Drafts"')
+        self.run_scenario(run)
+
+    def test_a_removed_ref_is_named_to_a_direct_tool_and_a_users_tab_still_refuses_the_write(self):
+        foreign = self.open_tab(self.nav.origin + "/spa")
+
+        async def run(session, tab_id):
+            read = await session.call_tool("browser_run_python", {
+                "code": f"tab = browser.tab({tab_id}); tab.navigate({self.nav.origin + '/spa'!r}); result = tab.snapshot()"})
+            refs = dict(re.findall(r'- button "([^"]+)" \[ref=(e\d+)\]', json.loads(read.content[0].text)["result"]))
+
+            async def direct(target, element):
+                return await session.call_tool("browser_recover", {
+                    "action": "tool", "name": "browser_click", "arguments": {"target": target, "element": element}})
+            self.assertFalse((await direct(refs["Render again"], "Render again")).isError)
+            stale = await direct(refs["Inbox"], "Inbox")
+            self.assertTrue(stale.isError, stale)
+            failed = json.loads(stale.content[0].text)
+            self.assertEqual((failed["code"], failed["state"]["reason"]), ("stale_ref", "element_removed"), failed)
+            self.assertEqual(failed["error"], "stale ref, call browser_snapshot again")
+            same = failed["state"]["same_element"]["ref"]
+            self.assertEqual(failed["hint"], "The element was removed from the page; take a new browser_snapshot and use "
+                             f'its refs. The page lists one button "Inbox" where it was: {same}; retry with it if it is '
+                             "the element you meant.")
+            self.assertEqual(self.title(tab_id), "Channels")
+
+            # The user's tab: the agent reads it, the user renders the sidebar again, and the agent's
+            # write with the old ref is refused as any write there is, before a ref is looked at.
+            seen = await session.call_tool("browser_run_python", {"code": f"result = browser.tab({foreign}).snapshot()"})
+            theirs = dict(re.findall(r'- button "([^"]+)" \[ref=(e\d+)\]', json.loads(seen.content[0].text)["result"]))
+            self.assert_ok(self.call("/api/click", {"tabId": foreign, "ref": theirs["Render again"]}))
+            refused = await session.call_tool("browser_run_python", {
+                "code": f"browser.tab({foreign}).click({theirs['Inbox']!r})"})
+            failed = json.loads(refused.content[0].text)["failed_operation"]
+            self.assertEqual(failed["code"], "user_tab_read_only", failed)
+            self.assertNotIn("same_element", json.dumps(failed))
+            self.assertEqual(self.title(foreign), "Channels")
+            # A read of that tab with the old ref is told the new one, as a read of any tab is.
+            waited = await session.call_tool("browser_run_python", {
+                "code": f"try:\n    browser.tab({foreign}).wait_for(target={theirs['Inbox']!r}, timeout=500)\n"
+                        "except KitsuneError as error:\n    result = [error.code, error.result['state'].get('same_element', {}).get('name')]"})
+            self.assertEqual(json.loads(waited.content[0].text).get("result"), ["stale_ref", "Inbox"], waited)
         self.run_scenario(run)
 
     # -- #776: a target that may be missing --------------
