@@ -2860,6 +2860,18 @@ reported as buttons; their children remain discoverable. Explicit roles and nati
 controls are preserved. Custom controls use explicit labels/title/alt, then direct
 text; subtree text is used only when at most 80 characters and five elements long.
 
+An element that is only clickable (a click handler, a `tabindex`) and no such wrapper is listed
+as `button "name"` although it has no button role, as is a clickable image or table cell, whose
+own role is another. `role=button[name=…]` matches elements with the role; when none matches, it
+names the elements a snapshot lists as `button` without it, by the name their line prints (#773),
+so the line an agent read acts on its element: `<div onclick=…>Artist</div>` is
+`button "Artist" [ref=e7]` and `role=button[name="Artist"]` clicks it. Every action or read that
+resolves a selector uses it, and the result adds `listed_as_button: true`. An element with the
+role keeps the selector to itself (a `<button>Like</button>` beside a clickable `<div>Like</div>`
+is the only match), several listed elements with the name are `ambiguous_target` like several
+buttons, and an element no snapshot lists as a button, such as a focusable wrapper, is not
+matched. `browser_query` reads its selector as CSS and is unchanged.
+
 A `<button>` is named by its `aria-label`, label or text, the name `role=button[name=…]` matches,
 and keeps its `value` as a state (`button "Delete" [ref=e5] [value="delete"]`); an
 `<input type=button|submit|reset>` is named by its value (#649). A button's `value` is left out

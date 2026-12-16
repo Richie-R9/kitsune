@@ -4756,7 +4756,7 @@
         return redacted.get(doc);
       },
     };
-    let matches = null;
+    let matches = null, listed = false;
     for (const part of parts) {
       if (part.kind === 'ref') {
         matches = [refElement(part.ref)];
@@ -4773,9 +4773,14 @@
         for (const scope of matches || [null]) {
           for (const el of partMatches(part, scope, scan, selector)) found.add(el);
         }
+        if (!found.size && part.kind === 'role' && part.role === 'button' && matches?.length !== 0) {
+          for (const el of listedButtons(part, matches)) found.add(el);
+          listed ||= found.size > 0;
+        }
         matches = [...found];
       }
     }
+    if (listed && matches.length) snapshotStateResolutions.set(selector, { listed_as_button: true });
     return matches;
   }
 
@@ -4820,9 +4825,10 @@
       const level = Number(el.getAttribute('aria-level')) || Number(/^H([1-6])$/.exec(el.tagName)?.[1]);
       if (level !== part.level) return false;
     }
-    if (!part.name) return true;
-    const { op, caseSensitive, value, regex } = part.name;
-    let name = normalizeSelectorText(accessibleName(el));
+    return !part.name || roleNameMatches(part.name, normalizeSelectorText(accessibleName(el)));
+  }
+
+  function roleNameMatches({ op, caseSensitive, value, regex }, name) {
     if (regex) {
       regex.lastIndex = 0;
       return regex.test(name);
@@ -4833,6 +4839,30 @@
     if (op === '^=') return name.startsWith(wanted);
     if (op === '$=') return name.endsWith(wanted);
     return name === wanted;
+  }
+
+  // What snapshots list as `button "name"` without the role (#773): an element that is only
+  // clickable (a click handler, a tabindex) and no wrapper of other controls. A role=button part
+  // that no element with the role matches names those, by the name their line prints, so the
+  // line an agent read is a selector that acts on it; the reply says listed_as_button. scopes:
+  // the elements an earlier part matched, null for the page.
+  function listedButtons(part, scopes) {
+    if (part.level != null) return [];
+    // A snapshot walk only when the page has an element one could list so.
+    const clickable = el => (el.onclick || el.hasAttribute('tabindex')) && targetRole(el) !== 'button';
+    if (!deepQuerySelectorAll('*').some(clickable)) return [];
+    // Below a scope in its tree or in a shadow root there, where a part searches (queryTreeSelectorAll).
+    const parent = el => el.parentElement || (el.parentNode?.nodeType === 11 ? el.parentNode.host : null);
+    const inside = el => {
+      for (let up = parent(el); up; up = parent(up)) if (scopes.includes(up)) return true;
+      return false;
+    };
+    return getSnapshot(undefined, false, null, null, false, undefined, 'labels', false, false)
+      .filter(({ el, role, name }) => role === 'button' && targetRole(el) !== 'button' &&
+        (!scopes || inside(el)) &&
+        (part.includeHidden || (isRendered(el) && !el.closest('[aria-hidden="true"]'))) &&
+        (!part.name || roleNameMatches(part.name, normalizeSelectorText(name))))
+      .map(entry => entry.el);
   }
 
   // The labels internal:label= (getByLabel) matches, as Playwright reads them: the
