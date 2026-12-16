@@ -10,6 +10,7 @@ import time
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from kitsune import script_runner
 import real_browser_harness as harness
 from test_real_browser_python_api import _Site
 
@@ -64,6 +65,11 @@ const again = () => { side.innerHTML = side.innerHTML; };
 <button onclick="drafts().remove(); again(); document.querySelector('section').innerHTML = '<button>Drafts</button>'">Move a folder</button>
 <button onclick="side.setAttribute('aria-label', 'Direct messages'); again()">Switch</button>
 <section></section></main>"""),
+    # #776: a list of three pages, the last without a Next link, and a page with two of them.
+    "/rows1": ("Rows 1", '<ul><li>Row 1</li><li>Row 2</li></ul><a href="/rows2">Next</a>'),
+    "/rows2": ("Rows 2", '<ul><li>Row 3</li><li>Row 4</li></ul><a href="/rows1">Previous</a> <a href="/rows3">Next</a>'),
+    "/rows3": ("Rows 3", '<ul><li>Row 5</li></ul><a href="/rows2">Previous</a>'),
+    "/rows-twice": ("Rows twice", '<a href="/rows2">Next</a> <ul><li>Row 1</li></ul> <a href="/rows3">Next</a>'),
 }
 FLIPS = []  # /flip renames its field on every load
 
@@ -671,6 +677,71 @@ class RealBrowserScriptTests(harness.RealBrowserTestCase):
                 "code": f"try:\n    browser.tab({foreign}).wait_for(target={theirs['Inbox']!r}, timeout=500)\n"
                         "except KitsuneError as error:\n    result = [error.code, error.result['state'].get('same_element', {}).get('name')]"})
             self.assertEqual(json.loads(waited.content[0].text).get("result"), ["stale_ref", "Inbox"], waited)
+        self.run_scenario(run)
+
+    # -- #776: a target that may be missing --------------
+
+    def test_a_script_pages_to_the_last_page_with_a_wait_it_can_catch_and_a_missed_click_still_stops(self):
+        following = 'role=link[name="Next"]'
+
+        async def run(session, tab_id):
+            async def script(code):
+                ran = await session.call_tool("browser_run_python", {"code": f"tab = browser.tab({tab_id})\n" + code})
+                return ran.isError, json.loads(ran.content[0].text)
+
+            def url():
+                return self.call("/api/page-info", {"tabId": tab_id})["url"]
+
+            # The last page has no Next link: the wait raises, the loop ends and the rows are returned.
+            paged = (f"tab.navigate({self.nav.origin + '/rows1'!r})\nrows = []\n"
+                     "while True:\n"
+                     "    rows += [row['text'] for row in tab.query('li', ['text'])]\n"
+                     f"    try:\n        tab.wait_for(target={following!r}, timeout=500)\n"
+                     "    except KitsuneError as error:\n        ended = type(error).__name__\n        break\n"
+                     f"    tab.click({following!r})\n"
+                     "result = [rows, ended]")
+            failed, result = await script(paged)
+            self.assertFalse(failed, result)
+            self.assertEqual(result["result"], [[f"Row {n}" for n in range(1, 6)], "TimedOut"])
+            routes = [(entry["route"], entry["status"]) for entry in result["operations"]]
+            self.assertEqual(routes.count(("/api/click", "ok")), 2)
+            self.assertEqual(routes[-1], ("/api/wait-for-element", "failed"))
+            self.assertEqual(url(), self.nav.origin + "/rows3")
+
+            # Without the wait the click stops the script though it is caught, and says what to do.
+            failed, stopped = await script(f"print('Row 5')\ntry:\n    tab.click({following!r})\n"
+                                           "except Exception:\n    print('must not run')")
+            self.assertTrue(failed, stopped)
+            self.assertEqual((stopped["code"], stopped["failed_operation"]["code"]),
+                             ("script_operation_failed", "not_found"), stopped)
+            self.assertEqual(stopped["output"], "Row 5\n")
+            self.assertEqual(stopped["hint"], script_runner.TARGET_MISS_HINT)
+
+            # Two Next links to two pages: the wait raises ambiguous_target with both, and nothing is clicked.
+            failed, result = await script(
+                f"tab.navigate({self.nav.origin + '/rows-twice'!r})\n"
+                f"try:\n    tab.wait_for(target={following!r}, timeout=500)\n"
+                "except KitsuneError as error:\n"
+                "    result = [error.code, [c['name'] for c in error.result['state']['candidates']]]")
+            self.assertFalse(failed, result)
+            self.assertEqual(result["result"], ["ambiguous_target", ["Next", "Next"]])
+            # A CSS wait checks the first match only, as its help says: query counts them.
+            failed, result = await script("result = [tab.wait_for(target='a', timeout=500)['found'], len(tab.query('a'))]")
+            self.assertEqual(result.get("result"), [True, 2], result)
+            failed, stopped = await script(f"try:\n    tab.click({following!r})\nexcept Exception:\n    print('must not run')")
+            self.assertTrue(failed, stopped)
+            self.assertEqual(stopped["failed_operation"]["code"], "ambiguous_target", stopped)
+            self.assertEqual(stopped["output"], "")
+            self.assertEqual(stopped["hint"], script_runner.TARGET_MISS_HINT)
+            self.assertEqual(url(), self.nav.origin + "/rows-twice")
+            # The script picks one of the wait's candidates by its ref.
+            failed, result = await script(
+                f"try:\n    tab.wait_for(target={following!r}, timeout=500)\n"
+                "except KitsuneError as error:\n"
+                "    tab.click(error.result['state']['candidates'][1]['ref'])\n"
+                "result = tab.info()['url']")
+            self.assertFalse(failed, result)
+            self.assertEqual(result["result"], self.nav.origin + "/rows3")
         self.run_scenario(run)
 
     # -- #616: a stale field ref after returning to the same URL --------------

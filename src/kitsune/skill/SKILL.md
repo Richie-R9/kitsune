@@ -112,8 +112,8 @@ On your own tabs, the user's input pauses writes with a retryable `user_active`.
 ## When a script stops
 
 A failed read or wait raises `KitsuneError` or `TimedOut`, which a script can catch. Any other
-failed call stops the script, even if caught, and so does a call that needs the user or that
-policy refuses. Printed output up to the stop is returned.
+failed call stops the script, even if caught: `wait_for` a target that may be missing first. So
+does a call that needs the user or that policy refuses. Printed output up to the stop is returned.
 
 - Earlier writes stay applied. Observe the page and run only the remaining work; never replay
   the script.

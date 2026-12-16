@@ -103,6 +103,22 @@ result = tab.snapshot()
     - Tools requiring [extension approval](your-tabs.md#tools-that-need-your-approval) pause the script mid-run without consuming timeout budget.
     - Other approval holds stop with `failed_operation.recovery_tool` for `browser_recover(action="tool")`.
     - Errors before any write note that nothing was written so a fixed script can safely rerun; hints automatically reference Python methods (`tab.snapshot()`, `tab.wait_for(...)`), and so does a `stale_ref` error's text (`stale ref, call tab.snapshot() again`).
+- **Targets that may be missing:** A click whose target matches nothing (`not_found`) or several elements (`ambiguous_target`) sends nothing, but it is an action, so it stops the script even inside `try`/`except`; the stop's `hint` says so. Check such a target first with a wait, which is catchable:
+
+    ```python
+    rows = []
+    while True:
+        rows += tab.query("tr", ["text"])
+        try:
+            tab.wait_for(target='role=link[name="Next"]', timeout=500)
+        except KitsuneError:   # TimedOut on the last page; ambiguous_target lists error.result["state"]["candidates"]
+            break
+        tab.click('role=link[name="Next"]')
+    result = rows
+    ```
+
+    A target that is there is found in a few milliseconds; one that is not costs the timeout, once. Give the wait time to read the page: one too short to answer (`timeout=1`) times out even when the target is there. A `text=` or `role=` target resolves as the click does, so the wait raises `ambiguous_target` when several match; a CSS target checks the first match only, so count those with `tab.query(css)`.
+
 - **Smart ref remapping:** When a navigation invalidates a `tab.snapshot()` ref on an agent's own tab, Kitsune automatically follows it if the new page has a unique matching link (same name & URL) or returns to the original URL with a unique matching input (`textbox`, `searchbox`, `combobox`, `spinbutton` with same name, tag, `type`, `name`, `id`), reporting `remapped: {from, to, role, name}`. All other stale refs fail with `stale_ref`. A ref whose element the page rendered again without navigating (`element_removed`) is never followed; when exactly one element with its role and name is where it was, the failure's `state.same_element` and `hint` name that element's ref ([Ref lifetime](api-reference.md#ref-lifetime)).
 - **Automatic side-channel fields:** Regardless of what the script prints, the response surfaces recent `dialogs` (plus `dialog_hint` for auto-dismissed confirm/prompt dialogs—call `tab.handle_dialogs(accept=True)` and retry), started `downloads` ([details](api-reference.md#downloads-an-action-starts)), and blocked-domain `navigation_warnings` ([Navigation domains](security.md#navigation-domains))—up to 5 each, tagged with their `operation` index.
 - **Operation trace:** `operations` records `{route, status, tab_id}` per call (plus `remapped` and `method: "GET"` when applicable). Above 10 operations it compacts into `{count, by_route, tab_id, notable, last}`.

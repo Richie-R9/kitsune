@@ -156,6 +156,17 @@ def _script_hint(reply):
     return hint
 
 
+# A call outside READ_ROUTES that found no target, or several, stops the script even where the script
+# catches (#776). Agents wrote try/except around a last page's Next link and lost the rows they had
+# collected, so the stop names the read that a script can catch before the call.
+TARGET_MISS_CODES = frozenset({"not_found", "ambiguous_target"})
+TARGET_MISS_HINT = (
+    "try/except cannot catch this failure: it stops the script. Where a target may be missing (a last page's "
+    "Next link), check it first with a read, which a script can catch: try: tab.wait_for(target=..., "
+    "timeout=500), then except KitsuneError: to go on without it. For a text= or role= target it also raises "
+    "when several match. Earlier operations may have taken effect. Inspect the page; do not replay the whole "
+    "script.")
+
 NOTHING_WRITTEN_HINT = "Nothing was written: every operation was a read or a navigation. Fix the script and run it again."
 
 
@@ -302,6 +313,7 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
     name_error = False  # the script ended with an uncaught NameError (#668)
     refusals = {}  # domain -> the refusal of a site helper the script asked for (#764)
     refused = None  # the one of them the script ended with, uncaught
+    target_miss = False  # a call the script cannot catch stopped it for want of one target (#776)
 
     def operation_failed(reply):
         if len(json.dumps(reply, ensure_ascii=False).encode("utf-8")) > OUTPUT_LIMIT:
@@ -341,7 +353,7 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                 append_output(chunk.decode("utf-8", "replace"))
 
         async def events():
-            nonlocal deadline, delivered, dropped, limited, name_error, refused
+            nonlocal deadline, delivered, dropped, limited, name_error, refused, target_miss
             await send({"code": code, "tab_id": tab_id, "calls_left": OPERATION_LIMIT,
                         "seconds_left": deadline - time.monotonic(), "rendering_tabs": sorted(rendering_tabs or ()),
                         "helpers": helpers})
@@ -469,6 +481,7 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                             reply["hint"] = ('Use browser_recover(action="tool", name=recovery_tool) to inspect the '
                                              "direct tool, then execute only the held operation with arguments for "
                                              "approval/help. Earlier script operations remain done; never replay them.")
+                        target_miss = reply.get("code") in TARGET_MISS_CODES
                         raise operation_failed(reply)
                     await send({"reply": reply, "seconds_left": max(0, deadline - time.monotonic())})
                 elif event == "helper":
@@ -529,6 +542,8 @@ async def run_python(code, client, *, timeout=30, tab_id=None, approve=None, ren
                               "remaining work." if held else "Run the remaining work in a new script."))
         if "paused_by_user" in (stop, result.get("code")):
             result["hint"] = PAUSED_HINT
+        elif target_miss:
+            result["hint"] = TARGET_MISS_HINT
         elif result.get("code") in ("script_operation_limit", "script_timeout") and not _wrote(operations):
             # A read-only loop has nothing to inspect for partial writes (#618).
             result["hint"] = ("Nothing was written: every operation was a read or a navigation. Run the rest in "
