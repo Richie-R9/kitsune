@@ -94,3 +94,82 @@ class StartupTests(unittest.TestCase):
             client.get.return_value = {"extension_connected": True, "extension_build": "signed"}
             self.assertIn("error", server.request("tabs"))
             client.post.assert_not_called()
+
+    def test_first_request_after_slow_reconnect(self):
+        from unittest.mock import patch
+        from kitsune import background_server as server
+        waiting = {"background_only": True}
+        ready = {**waiting, "extension_connected": True, "extension_build": "signed"}
+        with patch.object(server, "client") as client, patch.object(server.time, "sleep"), \
+                patch.object(server.time, "monotonic", side_effect=[0, 1, 41]):
+            client.get.side_effect = [waiting, waiting, ready]
+            client.post.return_value = {"ok": True}
+            self.assertTrue(server.request("newTab", url="https://example.com")["ok"])
+            client.post.assert_called_once()
+
+    def test_warm_only_when_connected_in_background_mode(self):
+        from unittest.mock import patch
+        from kitsune import bridge
+        info = {"version": bridge.BRIDGE_VERSION, "build": "signed"}
+        with patch.multiple(bridge, BACKGROUND_ONLY=True, extension_ws=object(), extension_info=info,
+                            _keep_alive_tasks={}, pending_commands={}):
+            self.assertTrue(bridge._bridge_busy())
+            with patch.object(bridge, "extension_ws", None):
+                self.assertFalse(bridge._bridge_busy())
+            with patch.object(bridge, "BACKGROUND_ONLY", False):
+                self.assertFalse(bridge._bridge_busy())
+
+
+class ExpansionTests(unittest.TestCase):
+    def test_no_additional_parameters(self):
+        for args in ({"action": "screenshot", "fullPage": True}, {"action": "screenshot", "path": "/tmp/x"},
+                     {"action": "wait", "selector": "#a", "text": "a"}, {"action": "wait", "timeout": 999999},
+                     {"action": "wait", "timeout": True}, {"action": "wait", "text": ""},
+                     {"action": "keypress", "selector": "#field", "key": "F11"},
+                     {"action": "keypress", "selector": "#field", "key": "Enter", "modifiers": ["Meta"]},
+                     {"action": "selectOption", "selector": "#opt", "value": "x", "byText": 1}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                background.command({"tabId": 7, **args})
+        self.assertTrue(background.command({"action": "screenshot", "tabId": 1})["imagePreview"])
+        self.assertEqual(background.command({"action": "wait", "text": "done", "tabId": 1})["timeout"], 8000)
+
+    def test_images(self):
+        for content in ("data:image/svg+xml;base64,AAAA", "data:image/png;base64,SGVsbG8=",
+                        "data:image/png;base64,!!!", "data:image/jpeg;base64," + "A" * 951000):
+            self.assertEqual(background.image_result({"dataUrl": content})["code"], "invalid_image")
+        self.assertNotIn("dataUrl", background.result_for_agent({"ok": True, "dataUrl": "x"}))
+
+    def test_local_rules(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "policy.json"
+            path.write_text(json.dumps({"readOnly": ["Example.org"], "noScreenshots": ["admin.example.org"],
+                                        "requireAccount": {"mail.google.com": {"google": "test@example.org"}}}))
+            rules = background.AccessRules(path)
+            for action in ("click", "fill", "selectOption", "keypress"):
+                self.assertTrue(rules.disallowed("foo.example.org", action))
+                self.assertFalse(rules.disallowed("notexample.org", action))
+            self.assertFalse(rules.disallowed("example.org", "closeTab"))
+            self.assertTrue(rules.disallowed("admin.example.org", "screenshot"))
+            self.assertIn("test@example.org", rules.markers("mail.google.com")[0])
+            self.assertFalse(rules.markers("google.com"))
+            for raw in ('{"typo":[]}', '{"block":[],"block":[]}', '{"block":"secret"}',
+                        '{"allowOnly":["https://test"]}', '{"requireAccount":{"foo":{"google":"invalid"}}}'):
+                path.write_text(raw)
+                with self.assertRaises(ValueError):
+                    background.AccessRules(path)
+            with self.assertRaises(OSError):
+                background.AccessRules(Path(tmp) / "missing")
+
+    def test_stale_policy_blocks_calls(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from kitsune import background_server as server
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server, "client") as client:
+            path = Path(tmp) / "policy.json"
+            with patch.dict(server.os.environ, {"KITSUNE_BACKGROUND_POLICY": str(path)}):
+                self.assertEqual(server.request("tabs")["code"], "invalid_policy")
+                path.write_text('{"block":["blocked.test"]}')
+                client.get.return_value = {"background_only": True, "policy_digest": "old"}
+                self.assertEqual(server.request("tabs")["code"], "policy_changed")
+            client.post.assert_not_called()

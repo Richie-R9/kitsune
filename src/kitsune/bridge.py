@@ -2557,6 +2557,17 @@ _policy.update(
 )
 
 
+# The agent cannot select an access file or relax the environment's restrictions.
+_BACKGROUND_POLICY_PATH = os.environ.get("KITSUNE_BACKGROUND_POLICY") if BACKGROUND_ONLY else None
+_background_rules = background.AccessRules(_BACKGROUND_POLICY_PATH)
+if _background_rules.allow:
+    if _policy["allowedDomains"] and not all(_covered_by(host, _policy["allowedDomains"])
+                                              for host in _background_rules.allow):
+        raise ValueError("allowOnly must stay within KITSUNE_ALLOWED_DOMAINS")
+    _policy["allowedDomains"] = list(_background_rules.allow)
+_policy["deniedDomains"] += list(_background_rules.block)
+
+
 def _navigation_host(url):
     """The lower-case host of an http(s) URL, else None (other schemes are not limited)."""
     try:
@@ -3897,6 +3908,8 @@ async def ws_handler(websocket):
                         if key in data:
                             extension_info[key] = data[key]
                     _log(f"Extension {extension_info['version']} ({extension_info['build']} build)")
+                    if data.get("build") == "background" and data.get("workspaceRouting") is True:
+                        extension_info["workspaceRouting"] = True
                     if data.get("popupUsage") is True:
                         extension_info["popupUsage"] = True
                         await _publish_popup_usage()
@@ -3927,6 +3940,10 @@ async def ws_handler(websocket):
             if data.get("type") == "approvals":
                 if extension_ws is websocket:
                     _set_approval_tools(data.get("tools"))
+                continue
+            if data.get("type") == "workspaceRouting":
+                if extension_ws is websocket and extension_info.get("build") == "background":
+                    extension_info["workspaceRouting"] = data.get("enabled") is True
                 continue
             if data.get("type") == "paused":  # the toolbar popup's Pause switch (#762)
                 if extension_ws is websocket:
@@ -4229,7 +4246,31 @@ def _with_own_tabs(result, own_only):
             "tabs": [{**tab, "mine": True} if mine(tab) else tab for tab in tabs]}
 
 
-async def _send_to_extension_raw(action, params=None, timeout=30):
+async def _background_access(tab_id, action, expected_url=None):
+    """Private preflight. Never forward the inventory or the account marker's content."""
+    inventory = await _send_to_extension_raw("getTabs", timeout=5)
+    if inventory.get("code") == "paused_by_user":
+        return None, inventory
+    tab = background.visible_tabs(inventory, _navigation_allowed).get(tab_id)
+    if tab is None or (expected_url is not None and tab["url"] != expected_url):
+        return None, {"error": "Use an inactive web tab opened by this session.", "code": "tab_unavailable"}
+    host = _navigation_host(tab["url"])
+    if _background_rules.disallowed(host, action):
+        return None, {"error": "Your local website policy blocks this action.", "code": "site_restricted"}
+    if action != "closeTab":
+        for selector in _background_rules.markers(host):
+            # One internal presence check. It cannot run a client-provided selector or
+            # return its contents. A missing marker or a timeout fails closed.
+            check = await _send_to_extension_raw("waitForElement", {
+                "tabId": tab_id, "selector": selector, "timeout": 0, "includeSnapshot": False
+            }, timeout=4, account_probe=True)
+            if check.get("ok") is not True or check.get("found") is not True:
+                return None, {"error": "The required account is not visible. Check it in Zen.",
+                              "code": "needs_user", "state": {"holdReason": "account_unverified"}}
+    return tab["url"], None
+
+
+async def _send_to_extension_raw(action, params=None, timeout=30, *, account_probe=False):
     """Send a command over the active extension WebSocket without scheduling."""
     global command_counter
 
@@ -4238,12 +4279,12 @@ async def _send_to_extension_raw(action, params=None, timeout=30):
     params = dict(params or {})
     if invalid := _normalize_tab_target(params) or _normalize_window_target(action, params):
         return invalid
-    if BACKGROUND_ONLY and params.get("tabId") is not None:
-        # Recheck at the last dispatch point, including after any approval wait. This
-        # raw inventory is internal and never becomes a tool result.
-        inventory = await _send_to_extension_raw("getTabs", timeout=5)
-        if params["tabId"] not in background.visible_tabs(inventory, _navigation_allowed):
-            return {"error": "Use an inactive web tab opened by this session.", "code": "tab_unavailable"}
+    if BACKGROUND_ONLY and params.get("tabId") is not None and not account_probe:
+        # Recheck after any approval wait, including each poll of a dynamic page.
+        checked_action = params.get("writeAction") if action == "checkTabWrite" else action
+        _, refusal = await _background_access(params["tabId"], checked_action)
+        if refusal:
+            return refusal
     # Identity is transport metadata, never a tool/container argument supplied by the caller.
     params.pop("holdViewedTab", None)
     params.pop("protectUserTabs", None)
@@ -5889,6 +5930,8 @@ async def _execute_command(action, effective_action, params):
         # Actions with custom logic
         if action == 'screenshot':
             r = await send_to_extension('screenshot', params)
+            if BACKGROUND_ONLY:  # Inline preview only. Never persist a screenshot from Zen.
+                return r
             if 'dataUrl' in r:
                 os.makedirs(SCREENSHOT_DIR, exist_ok=True)
                 img = base64.b64decode(r['dataUrl'].split(',')[1])
@@ -5898,6 +5941,8 @@ async def _execute_command(action, effective_action, params):
                 return {'saved_to': fp}
             return r
         elif action == 'waitForElement':
+            if BACKGROUND_ONLY and "selector" not in params:
+                action = "waitForText"
             return await _poll_page_wait(action, params)
         elif action == 'waitForResult':
             return await send_to_extension(action, params, timeout=_dispatch_timeout(action, params))
@@ -6035,12 +6080,37 @@ class BridgeHandler(BaseHTTPRequestHandler):
             await _record_mcp_activity()
             # Reuse the existing pause, domain and ask-before-act checks. No
             # confirmation token or container command passes the input contract.
+            action = command["action"]
+            tab_id = command.get("tabId")
+            original_url = None
+            if tab_id is not None:
+                original_url, refusal = await _background_access(tab_id, action)
+                if refusal:
+                    return background.result_for_agent(refusal)
             result = await run_command(command)
+            if action == "tabs" and "tabs" in result:
+                tabs = background.visible_tabs(result, _navigation_allowed).values()
+                # A different account's mailbox title and URL can themselves be sensitive.
+                return {"tabs": [{"id": t["id"], "accountCheck": True}
+                                 if _background_rules.markers(_navigation_host(t["url"])) else t for t in tabs]}
+            if action == "closeTab" or result.get("error"):
+                return background.result_for_agent(result)
+            # Check the final origin after redirects and actions that can cause login changes.
+            # Never return pixels if the target became visible or navigated during capture.
+            target = tab_id if tab_id is not None else result.get("tabId")
+            if target is not None:
+                _, refusal = await _background_access(target, action,
+                                                      original_url if action == "screenshot" else None)
+                if refusal:
+                    # Preserve only the id for manual review or cleanup of an owned tab.
+                    if refusal.get("code") == "needs_user":
+                        return {**background.result_for_agent(refusal), "tabId": target}
+                    return background.result_for_agent(refusal)
+            if action == "screenshot":
+                return background.image_result(result)
+            return background.result_for_agent(result)
         finally:
             _background_peer.reset(peer)
-        if command["action"] == "tabs" and "tabs" in result:
-            return {"tabs": list(background.visible_tabs(result, _navigation_allowed).values())}
-        return background.result_for_agent(result)
 
     def _dispatch(self, routes):
         path = self.canonical_path()
@@ -6298,6 +6368,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
         }
         if BACKGROUND_ONLY:
             result["background_only"] = True
+            result["policy_digest"] = _background_rules.digest
+            result["access_policy"] = "configured" if _BACKGROUND_POLICY_PATH else "default"
+            result["workspace_routing"] = extension_info.get("workspaceRouting", False)
+            result["paused"] = bool(extension_info.get("paused"))
             result.pop("scheduler")
             result.pop("keep_alive_tabs")
         if _policy["allowedDomains"] or _policy["deniedDomains"]:
@@ -7262,6 +7336,11 @@ def _idle_timeout_seconds(value):
 
 def _bridge_busy():
     """Client-started work that has no HTTP request in flight but must not be cut off."""
+    # The browser throttles the add-on's reconnect timer while it is in the background.
+    # Keep the private bridge warm only while a compatible extension is connected.
+    if (BACKGROUND_ONLY and extension_ws is not None and extension_info.get("version") == BRIDGE_VERSION
+            and extension_info.get("build") in ("signed", "background")):
+        return True
     return bool(pending_commands) or any(not t.done() for t in _keep_alive_tasks.values())
 
 
