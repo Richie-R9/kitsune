@@ -54,6 +54,8 @@ async def call(client, name, **args):
 
 
 class RealBackgroundTests(harness.RealBrowserTestCase):
+    variant = "signed"
+    extension_id = harness.EXTENSION_ID
     BRIDGE_ENV = {"KITSUNE_BACKGROUND_ONLY": "1", "KITSUNE_DENIED_DOMAINS": "blocked.test"}
 
     @classmethod
@@ -63,8 +65,8 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         # Build exactly the release variant, then let the harness point this copy at its private port.
-        build("signed", Path(temp.name, "extension"), project_version())
-        with patch.object(harness, "REPO", Path(temp.name)):
+        build(cls.variant, Path(temp.name, "extension"), project_version())
+        with patch.object(harness, "REPO", Path(temp.name)), patch.object(harness, "EXTENSION_ID", cls.extension_id):
             super().setUpClass()
 
     @classmethod
@@ -72,7 +74,7 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
         # Ordinary /api/tabs is deliberately unavailable.
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            if cls.bridge.status().get("extension_build") == "signed":
+            if cls.bridge.status().get("extension_build") == cls.variant:
                 return
             time.sleep(.1)
         raise AssertionError(cls.bridge.log())
@@ -138,3 +140,8 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
             self.assertTrue(closed.get("ok"), closed)
             self.assertEqual(await call(first, "tabs"), {"tabs": []})
             self.assertEqual(self.parent("return [tracker.getId(tabs.selectedTab), win.testSelects]"), [user, 0])
+
+
+class RealReducedPermissionTests(RealBackgroundTests):
+    variant = "background"
+    extension_id = "background@kitsune.local"

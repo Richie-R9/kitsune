@@ -1,12 +1,19 @@
 // The only place Kitsune asks for its optional history/bookmarks permissions (#140). The browser
 // shows its permission prompt only for a request made during a user gesture, so
 // permissions.request runs directly in the click handler; agents can never trigger it.
+const backgroundOnly = browser.runtime?.id === 'background@kitsune.local';
+if (backgroundOnly) {
+  document.getElementById('history-settings').hidden = true;
+  document.querySelector('h2 + p').textContent =
+    'Background tabs only. Check a tool to require approval in the Kitsune toolbar popup.';
+}
 const HISTORY_PERMISSIONS = { permissions: ['history', 'bookmarks'] };
 const grantButton = document.getElementById('grant');
 const revokeButton = document.getElementById('revoke');
 const errorLine = document.getElementById('error');
 
 async function showPermissions() {
+  if (backgroundOnly) return;
   const granted = {};
   for (const permission of HISTORY_PERMISSIONS.permissions) {
     granted[permission] = await browser.permissions.contains({ permissions: [permission] });
@@ -45,7 +52,11 @@ async function saveApprovals(tools) {
 async function showApprovals() {
   const selected = new Set(await approvalTools());
   approvalRoot.replaceChildren();
-  for (const [group, names] of Object.entries(KITSUNE_TOOL_GROUPS)) {
+  const groups = backgroundOnly ? { background: [
+    'browser_tabs', 'browser_navigate', 'browser_snapshot', 'browser_page_text',
+    'browser_click', 'browser_type', 'browser_scroll', 'browser_close',
+  ] } : KITSUNE_TOOL_GROUPS;
+  for (const [group, names] of Object.entries(groups)) {
     const fieldset = document.createElement('fieldset');
     const legend = document.createElement('legend');
     legend.textContent = group;

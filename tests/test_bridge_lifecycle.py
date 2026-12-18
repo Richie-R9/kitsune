@@ -455,7 +455,7 @@ class BridgeVersionTests(unittest.TestCase):
             root = Path(temp)
             package = root / "src" / "kitsune"
             package.mkdir(parents=True)
-            for name in ("bridge.py", "bridge_control.py", "file_lock.py", "private_files.py",
+            for name in ("background.py", "bridge.py", "bridge_control.py", "file_lock.py", "private_files.py",
                          "task_modes.py", "tool_approvals.py", "version.py"):
                 (package / name).write_text("original")
             extension = root / "extension"
@@ -465,6 +465,9 @@ class BridgeVersionTests(unittest.TestCase):
             with patch.object(version, "PACKAGE_DIR", package), patch.object(version, "SOURCE_ROOT", root):
                 first = version.bridge_build()
                 self.assertEqual(first, version.bridge_build())
+                (package / "background.py").write_text("updated policy")
+                self.assertNotEqual(first, version.bridge_build())
+                (package / "background.py").write_text("original")
                 (package / "bridge.py").write_text("updated")
                 second = version.bridge_build()
                 self.assertNotEqual(first, second)

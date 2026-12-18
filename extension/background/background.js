@@ -1428,7 +1428,7 @@ function connect() {
       reportHelperDecisions().catch(() => {});
       sendBrowserInfo(socket);
       startHeartbeat();
-      injectAllTabs(); // Inject content scripts into all existing tabs
+      if (KITSUNE_BUILD !== 'background') injectAllTabs();
     };
     
     ws.onmessage = async (event) => {
@@ -1453,7 +1453,8 @@ function connect() {
         await agentTabsRestored;
         await optionsDeniedDomainsLoaded;
         if (ws !== socket && ['openHandoffSession', 'requestTab', 'toolApproval'].includes(command.action)) return;
-        const result = await handleCommand(command);
+        const result = KITSUNE_BUILD === 'background'
+          ? await privateCommand(command) : await handleCommand(command);
         
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ id: cmdId, result }));

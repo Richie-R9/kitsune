@@ -29,6 +29,21 @@ class BuildExtensionTests(unittest.TestCase):
         self.assertIn("const KITSUNE_BUILD = 'signed';", (out / "background" / "background.js").read_text(encoding="utf-8"))
         self.assertEqual(json.loads((out / "manifest.json").read_text(encoding="utf-8"))["version"], "9.9.9")
 
+    def test_background_build_uses_on_demand_scripts_and_reduced_permissions(self):
+        out = self.build("background")
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        gecko = manifest["browser_specific_settings"]["gecko"]
+        self.assertEqual(gecko["id"], "background@kitsune.local")
+        self.assertNotIn("update_url", gecko)
+        self.assertNotIn("content_scripts", manifest)
+        self.assertNotIn("optional_permissions", manifest)
+        self.assertFalse(set(manifest["permissions"]) & {"cookies", "clipboardRead", "clipboardWrite",
+                                                         "sessions", "downloads", "browsingData", "history"})
+        self.assertIn("background/private.js", manifest["background"]["scripts"])
+        for file in manifest["background"]["scripts"]:
+            self.assertTrue((out / file).is_file())
+        self.assertNotIn("eval(", (out / "content/content.js").read_text(encoding="utf-8"))
+
     def test_dev_build_keeps_javascript_tools(self):
         out = self.build("dev")
         content = (out / "content" / "content.js").read_text(encoding="utf-8")

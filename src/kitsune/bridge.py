@@ -6023,7 +6023,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     async def _run_background(command):
-        if (extension_ws is None or extension_info.get("build") != "signed"
+        if (extension_ws is None or extension_info.get("build") not in ("signed", "background")
                 or extension_info.get("version") != BRIDGE_VERSION or not extension_info.get("navigationDomains")):
             return {"code": "extension_required", "error": f"Connect the signed Kitsune {BRIDGE_VERSION} add-on."}
         await _record_mcp_activity()

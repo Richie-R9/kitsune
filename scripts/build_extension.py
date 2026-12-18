@@ -8,6 +8,8 @@ signed: the AMO (Mozilla-signed) build. Every `// @kitsune-dev-only:start` ...
         'signed', because Mozilla's add-on policy forbids executing code that is
         not part of the package. The build fails if code execution remains.
         It also gets gecko.update_url so installed copies update from releases.
+background: reduced-permission Firefox build for the restricted server. Like signed,
+        strips dynamic code. Separate add-on ID and no upstream update URL. Unsigned.
 dev:    the full extension (browser_js etc.), loaded as a temporary add-on.
 chrome: a Chrome MV3 build (#589), loaded unpacked. Firefox's manifest is translated to MV3 and
         extension/chrome/ maps the `browser` API onto `chrome`. Dev-only regions are removed as in
@@ -35,7 +37,7 @@ BUILD_LINE = "const KITSUNE_BUILD = 'dev';"
 BUILD_FILES = ("content/content.js", "background/background.js")
 # Update manifest (scripts/update_manifest.py) attached to every GitHub release.
 UPDATE_URL = "https://github.com/junyeong-nero/kitsune/releases/latest/download/updates.json"
-VARIANTS = ("signed", "dev", "chrome")
+VARIANTS = ("signed", "dev", "chrome", "background")
 CHROME_DIR = "chrome"
 CHROME_COMPAT = f"{CHROME_DIR}/compat.js"
 # content.js again, for the page's main world: Chrome injects a file listed twice only once.
@@ -161,6 +163,16 @@ def build(variant: str, out: Path, version: str) -> Path:
     manifest["version"] = version
     if variant == "signed":
         manifest["browser_specific_settings"]["gecko"]["update_url"] = UPDATE_URL
+    if variant == "background":
+        manifest["name"] = manifest["browser_action"]["default_title"] = "Kitsune Background"
+        manifest["browser_specific_settings"]["gecko"]["id"] = "background@kitsune.local"
+        manifest["permissions"] = ["tabs", "storage", "theme", "<all_urls>", "webRequest",
+                                   "webRequestBlocking", "alarms"]
+        # ensureContentScript loads the page helper on demand in an owned tab.
+        del manifest["content_scripts"], manifest["optional_permissions"]
+        # Keep history.js for URL redaction. No history permission or history command.
+        manifest["background"]["scripts"].insert(0, "background/private.js")
+        shutil.copyfile(ROOT / "scripts" / "background_guard.js", out / "background/private.js")
     if variant == "chrome":
         fill_background_scripts(out / CHROME_SERVICE_WORKER, manifest["background"]["scripts"])
         manifest = chrome_manifest(manifest)
