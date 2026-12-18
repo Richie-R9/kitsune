@@ -330,6 +330,24 @@ class RealBrowser:
     def stop(self):
         if self.process is None or self.process.poll() is not None:
             return
+        if sys.platform == "darwin" and self.rdp_port:
+            # Ask this test instance to quit, never the user's running browser of the same name.
+            try:
+                debugger = RemoteDebugger(self.rdp_port, connect_timeout=2)
+                try:
+                    debugger.evaluate_in_parent("""
+                      (() => {
+                        const win = Services.wm.getMostRecentWindow('navigator:browser');
+                        win.setTimeout(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit), 100);
+                        return true;
+                      })()""")
+                finally:
+                    debugger.close()
+                self.process.wait(timeout=10)
+                return
+            except (OSError, AssertionError, subprocess.TimeoutExpired):
+                if self.process.poll() is not None:
+                    return
         if os.name == "nt":
             import psutil
 
