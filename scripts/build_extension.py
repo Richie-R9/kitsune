@@ -173,6 +173,7 @@ def build(variant: str, out: Path, version: str) -> Path:
         # Keep history.js for URL redaction. No history permission or history command.
         manifest["background"]["scripts"].insert(0, "background/private.js")
         shutil.copyfile(ROOT / "scripts" / "background_guard.js", out / "background/private.js")
+        shutil.copyfile(ROOT / "scripts" / "kitsune-workspace.html", out / "kitsune-workspace.html")
     if variant == "chrome":
         fill_background_scripts(out / CHROME_SERVICE_WORKER, manifest["background"]["scripts"])
         manifest = chrome_manifest(manifest)

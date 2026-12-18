@@ -983,7 +983,8 @@ async function closeAgentTabs({ idleMs = 0 } = {}) {
   const now = Date.now();
   const idle = tab => !tab.active && !tab.audible && !agentTouched(tab.id)
     && now - (agentTabUsedAt.get(tab.id) ?? backgroundLoadedAt) >= idleMs;
-  const ids = (await browser.tabs.query({}))
+  const ids = (typeof privateTabs === 'function'
+    ? await privateTabs(null, null, true) : await browser.tabs.query({}))
     .filter(tab => cleanableAgentTab(tab) && (!idleMs || idle(tab)))
     .map(tab => tab.id);
   const results = await Promise.allSettled(ids.map(async id => {
@@ -999,7 +1000,8 @@ async function closeAgentTabs({ idleMs = 0 } = {}) {
 
 async function agentTabCount() {
   await agentTabsRestored;
-  const tabs = await browser.tabs.query({});
+  const tabs = typeof privateTabs === 'function'
+    ? await privateTabs(null, null, true) : await browser.tabs.query({});
   return { count: tabs.filter(cleanableAgentTab).length };
 }
 
@@ -1418,9 +1420,11 @@ function connect() {
       reconnectDelay = 1000; // Reset backoff
       stopReconnect();
       const [sourceHash, manifestHash] = await Promise.all([SOURCE_HASH, MANIFEST_HASH]);
+      const workspaceRouting = KITSUNE_BUILD === 'background' && await workspaceEnabled();
       if (ws !== socket) return; // replaced while the fingerprints were computed
       ws.send(JSON.stringify({ type: 'hello', version: browser.runtime.getManifest().version, build: KITSUNE_BUILD,
-        sourceHash, manifestHash, popupUsage: true, signIns: true, navigationDomains: true }));
+        sourceHash, manifestHash, popupUsage: true, signIns: true, navigationDomains: true,
+        ...(workspaceRouting ? { workspaceRouting } : {}) }));
       sendBrowserState();
       sendApprovalTools().catch(() => {});
       pausedLoaded.then(() => paused && sendPaused()); // Pause (#762): a new connection starts unpaused
@@ -1732,7 +1736,8 @@ async function tabWriteError(params) {
   const tabId = params.tabId ?? ((!windowAction || action === 'resizeWindow') ? await getActiveTabId() : null);
   // Bind an implicit target once: a user view change during admission must not retarget the write.
   if (tabId != null) params.tabId = tabId;
-  const tabs = await browser.tabs.query({});
+  const tabs = typeof privateTabs === 'function'
+    ? await privateTabs(params.ownerId, params.sessionId) : await browser.tabs.query({});
   const targetTab = tabs.find(t => t.id === tabId);
   if (tabId != null && !targetTab) {
     return tabError(`Tab ${tabId} no longer exists`, 'tab_closed', { tabId });
@@ -2771,7 +2776,8 @@ async function captureScreenshot(params = {}) {
 
 async function getOpenTabs(ownerId = null, sessionId = null) {
   try {
-    const tabs = await browser.tabs.query({});
+    const tabs = typeof privateTabs === 'function'
+      ? await privateTabs(ownerId, sessionId) : await browser.tabs.query({});
     return {
       ownershipByClient: true,
       tabs: tabs.map(t => ({

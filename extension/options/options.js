@@ -4,6 +4,24 @@
 const backgroundOnly = browser.runtime?.id === 'background@kitsune.local';
 if (backgroundOnly) {
   document.getElementById('history-settings').hidden = true;
+  const workspace = document.getElementById('workspace-routing');
+  document.getElementById('workspace-settings').hidden = false;
+  document.getElementById('workspace-url').textContent = browser.runtime.getURL('kitsune-workspace.html');
+  browser.storage.local.get('workspaceRouting').then(values => {
+    workspace.checked = values.workspaceRouting === true;
+    workspace.disabled = false;
+  });
+  workspace.addEventListener('change', async () => {
+    workspace.disabled = true;
+    try {
+      await browser.storage.local.set({ workspaceRouting: workspace.checked });
+    } catch {
+      workspace.checked = !workspace.checked;
+      document.getElementById('workspace-error').textContent = 'Could not save routing.';
+    } finally {
+      workspace.disabled = false;
+    }
+  });
   document.querySelector('h2 + p').textContent =
     'Background tabs only. Check a tool to require approval in the Kitsune toolbar popup.';
 }
@@ -55,6 +73,7 @@ async function showApprovals() {
   const groups = backgroundOnly ? { background: [
     'browser_tabs', 'browser_navigate', 'browser_snapshot', 'browser_page_text',
     'browser_click', 'browser_type', 'browser_scroll', 'browser_close',
+    'browser_wait_for', 'browser_press_key', 'browser_select_option', 'browser_take_screenshot',
   ] } : KITSUNE_TOOL_GROUPS;
   for (const [group, names] of Object.entries(groups)) {
     const fieldset = document.createElement('fieldset');

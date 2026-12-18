@@ -40,6 +40,8 @@ class BuildExtensionTests(unittest.TestCase):
         self.assertFalse(set(manifest["permissions"]) & {"cookies", "clipboardRead", "clipboardWrite",
                                                          "sessions", "downloads", "browsingData", "history"})
         self.assertIn("background/private.js", manifest["background"]["scripts"])
+        self.assertTrue((out / "kitsune-workspace.html").is_file())
+        self.assertNotIn("<script", (out / "kitsune-workspace.html").read_text().lower())
         for file in manifest["background"]["scripts"]:
             self.assertTrue((out / file).is_file())
         self.assertNotIn("eval(", (out / "content/content.js").read_text(encoding="utf-8"))

@@ -1,6 +1,7 @@
 """Background-only MCP end to end. No actual accounts, personal profiles or OS input."""
 
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler
 import json
@@ -24,11 +25,17 @@ class _Site(BaseHTTPRequestHandler):
         if self.path == "/private":
             self.send_header("Set-Cookie", "test_session=demo; Path=/; HttpOnly; SameSite=Lax")
             html = "<title>Personal draft</title><textarea>private notes</textarea>"
+        elif self.path == "/wrong":
+            html = "<title>Wrong account</title><h1>private mailbox</h1>"
         else:
             label = "Welcome back" if "test_session=demo" in self.headers.get("Cookie", "") else "Guest"
             html = f"""<title>Test shop</title><h1>{label}</h1>
-              <input id="field"><button id="preview" onclick="document.querySelector('output').textContent =
-              document.querySelector('input').value">Preview</button><output></output>
+              <a aria-label="Google Account: Test Person (test@example.org)">Test Person</a>
+              <select id="choice" onchange="this.nextElementSibling.textContent=this.value">
+                <option>Red</option><option value="blue">Blue</option></select><span id="selected"></span>
+              <input id="field" onkeydown="if(event.key==='ArrowDown') this.nextElementSibling.textContent='Down'">
+              <span></span><button id="preview" onclick="document.querySelector('output').textContent =
+              document.querySelector('input').value; setTimeout(() => document.getElementById('ready').hidden=false, 400)">Preview</button><output></output><div id="ready" hidden>Loaded async</div>
               <form action="/sent"><button id="send" type="submit">Send</button></form>
               <div style="height:3000px"></div>"""
         self.end_headers()
@@ -66,6 +73,12 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
         cls.addClassCleanup(temp.cleanup)
         # Build exactly the release variant, then let the harness point this copy at its private port.
         build(cls.variant, Path(temp.name, "extension"), project_version())
+        rules = Path(temp.name, "access.json")
+        rules.write_text(json.dumps({"block": ["file-blocked.test"], "readOnly": ["localhost"],
+                                     "noScreenshots": ["localhost"],
+                                     "requireAccount": {"127.0.0.1": {"google": "test@example.org"}}}))
+        cls.BRIDGE_ENV = {**cls.BRIDGE_ENV, "KITSUNE_BACKGROUND_POLICY": str(rules),
+                          "KITSUNE_BRIDGE_IDLE_TIMEOUT": "6"}
         with patch.object(harness, "REPO", Path(temp.name)), patch.object(harness, "EXTENSION_ID", cls.extension_id):
             super().setUpClass()
 
@@ -89,6 +102,7 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
           """ + expr + "})()")
 
     def test_session_sharing_privacy_and_focus(self):
+        self.configure_workspace()
         origin = self.site.origin
         self.parent("win.openTrustedLinkIn(" + json.dumps(origin + "/private") + ", 'current');")
         deadline = time.monotonic() + 10
@@ -101,29 +115,69 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
           return tracker.getId(tabs.selectedTab);""")
         asyncio.run(self.exercise(user, origin))
 
+    def configure_workspace(self):
+        self.other_space = False
+
     async def exercise(self, user, origin):
         async with session(self.bridge.env) as first, session(self.bridge.env) as second:
             self.assertEqual({t.name for t in (await first.list_tools()).tools},
-                             {"zen_" + op for op in ("open", "tabs", "read", "navigate", "click", "fill", "scroll", "close")})
+                             {"zen_" + op for op in ("open", "tabs", "read", "navigate", "click", "fill",
+                                                     "scroll", "close", "wait", "key", "select", "status", "screenshot")})
             self.assertEqual(await call(first, "tabs"), {"tabs": []})
             blocked = await call(first, "open", url="https://blocked.test/")
             self.assertEqual(blocked.get("code"), "domain_not_allowed", blocked)
+            self.assertEqual((await call(first, "open", url="https://file-blocked.test/"))["code"], "domain_not_allowed")
+            if self.variant == "signed":
+                # Longer than the private bridge's test idle deadline, with no status polling.
+                await asyncio.sleep(7.2)
+                self.assertIsNone(self.bridge.process.poll())
+                self.assertEqual((await call(first, "status"))["access_policy"], "configured")
+                restricted = await call(first, "open", url=origin.replace("127.0.0.1", "localhost") + "/shop")
+                target = restricted["tabId"]
+                self.assertIn("Guest", (await call(first, "read", tab_id=target))["snapshot"])
+                for name, args in (("fill", {"selector": "#field", "value": "no"}),
+                                   ("key", {"selector": "#field", "key": "ArrowUp"}), ("screenshot", {})):
+                    self.assertEqual((await call(first, name, tab_id=target, **args))["code"], "site_restricted")
+                self.assertTrue((await call(first, "close", tab_id=target))["ok"])
+            wrong = await call(first, "open", url=origin + "/wrong")
+            self.assertEqual(wrong.get("reason"), "account_unverified", wrong)
+            self.assertNotIn("mailbox", json.dumps(wrong))
+            target = wrong["tabId"]
+            self.assertEqual((await call(first, "tabs"))["tabs"], [{"id": target, "accountCheck": True}])
+            for name in ("read", "screenshot"):
+                self.assertEqual((await call(first, name, tab_id=target))["reason"], "account_unverified")
+            self.assertTrue((await call(first, "close", tab_id=target))["ok"])
             opened = await call(first, "open", url=origin + "/shop")
             self.assertTrue(opened.get("ok"), opened)
             tab = opened["tabId"]
+            if self.other_space:
+                self.assertTrue(self.parent(f"""return tracker.getTab({tab}).getAttribute('zen-workspace-id') === win.alt
+                  && win.gZenWorkspaces.activeWorkspace === win.oldId;"""))
             for client, target in ((first, user), (second, tab)):
-                for op in ("read", "close"):
+                for op in ("read", "close", "screenshot", "wait"):
                     denied = await call(client, op, tab_id=target)
-                    self.assertEqual(denied.get("code"), "tab_unavailable", denied)
+                    self.assertEqual(denied.get("code"), "tab_unavailable", (user, tab, target, op, denied))
                     self.assertNotIn("private", json.dumps(denied))
             self.assertEqual(await call(second, "tabs"), {"tabs": []})
             self.assertEqual([t["id"] for t in (await call(first, "tabs"))["tabs"]], [tab])
             page = await call(first, "read", tab_id=tab)
             self.assertIn("Welcome back", page.get("snapshot", ""), page)
-            for op, args in (("fill", {"selector": "#field", "value": "draft123"}),
-                             ("click", {"selector": "#preview"}), ("scroll", {"direction": "down"})):
+            self.assertTrue((await call(first, "status"))["background_only"])
+            shot = await first.call_tool("zen_screenshot", {"tab_id": tab})
+            image = shot.content[0]
+            self.assertEqual(image.type, "image", getattr(image, "text", "")[:250])
+            self.assertGreater(len(base64.b64decode(image.data, validate=True)), 500)
+            self.assertIn(image.mimeType, ("image/png", "image/jpeg"))
+            for op, args in (("wait", {}), ("wait", {"selector": "#choice"}),
+                             ("select", {"selector": "#choice", "option": "Blue"}),
+                             ("wait", {"text": "blue"}), ("key", {"selector": "#field", "key": "ArrowDown"}),
+                             ("wait", {"text": "Down"}), ("fill", {"selector": "#field", "value": "draft123"}),
+                             ("click", {"selector": "#preview"}), ("wait", {"text": "Loaded async"}),
+                             ("wait", {"text_gone": "Guest"}), ("scroll", {"direction": "down"})):
                 reply = await call(first, op, tab_id=tab, **args)
                 self.assertNotIn("error", reply, reply)
+            part = await call(first, "read", tab_id=tab, view="text", selector="#selected")
+            self.assertEqual(part.get("text", "").strip(), "blue", part)
             text = await call(first, "read", tab_id=tab, view="text")
             self.assertIn("draft123", text.get("text", ""), text)
             held = await call(first, "click", tab_id=tab, selector="#send")
@@ -132,9 +186,14 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
             self.assertTrue((await call(first, "navigate", tab_id=tab, url=origin + "/second")).get("ok"))
             self.assertEqual(self.parent("return [tracker.getId(tabs.selectedTab), win.testSelects]"), [user, 0])
             # User selects an agent tab: the agent may neither see nor close it while active.
+            if self.other_space:
+                self.parent("await win.gZenWorkspaces.changeWorkspaceWithID(win.alt);")
             self.parent(f"tabs.selectedTab = tracker.getTab({tab});")
             self.assertEqual(await call(first, "tabs"), {"tabs": []})
+            self.assertEqual((await call(first, "screenshot", tab_id=tab))["code"], "tab_unavailable")
             self.assertEqual((await call(first, "close", tab_id=tab))["code"], "tab_unavailable")
+            if self.other_space:
+                self.parent("await win.gZenWorkspaces.changeWorkspaceWithID(win.oldId);")
             self.parent(f"tabs.selectedTab = tracker.getTab({user}); win.testSelects = 0;")
             closed = await call(first, "close", tab_id=tab)
             self.assertTrue(closed.get("ok"), closed)
@@ -145,3 +204,24 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
 class RealReducedPermissionTests(RealBackgroundTests):
     variant = "background"
     extension_id = "background@kitsune.local"
+
+    @classmethod
+    def extension_scripts(cls):
+        return {"workspace-test.js": "browser.storage.local.set({workspaceRouting:true});"}
+
+    def configure_workspace(self):
+        self.other_space = self.parent("""
+          const s = win.gZenWorkspaces;
+          if (!s) return false;
+          win.oldId = s.activeWorkspace;
+          win.alt = (await s.createAndSaveWorkspace('Agent test')).uuid;
+          await s.changeWorkspaceWithID(win.oldId);
+          const {gZenSpaceRoutingManager: routes} = ChromeUtils.importESModule(
+            "resource:///modules/zen/spacerouting/ZenSpaceRoutingManager.sys.mjs");
+          const r = routes.createNewRoute();
+          r.reference = WebExtensionPolicy.getByID("background@kitsune.local").getURL("kitsune-workspace.html");
+          r.matchType = 'equal-to';
+          r.openIn = win.alt;
+          routes.updateRoute(r);
+          return true;
+        """)

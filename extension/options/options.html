@@ -27,6 +27,15 @@
   </p>
   <div id="approval-tools"></div>
 
+  <section id="workspace-settings" hidden>
+    <h2>Zen workspace</h2>
+    <p>In Zen, add a Space Routing rule for this exact URL and choose your agent workspace.</p>
+    <code id="workspace-url" style="overflow-wrap:anywhere"></code>
+    <p>Use your usual cookie container to share logins. Without a matching rule, tabs stay in the current workspace.</p>
+    <label class="setting"><input type="checkbox" id="workspace-routing" disabled> Start agent tabs on the routing page</label>
+    <span id="workspace-error" role="status"></span>
+  </section>
+
   <h2>Sites agents may not open</h2>
   <p>
     One domain per line, such as <code>bank.example</code>. A domain covers its subdomains; write
