@@ -80,7 +80,15 @@ class ScriptWorkerStartTests(unittest.TestCase):
         worker = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
         self.addCleanup(worker.wait)
         deadline = time.monotonic() + 10
-        while os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+        # Darwin Python lacks waitid. Observe the child's zombie state without
+        # reaping it, so this test also exercises the macOS EPERM case it covers.
+        def exited_unreaped():
+            if sys.platform == "darwin" and not hasattr(os, "waitid"):
+                state = subprocess.check_output(["/bin/ps", "-o", "state=", "-p", str(worker.pid)], text=True)
+                return state.strip().startswith("Z")
+            return os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+        while not exited_unreaped():
             self.assertLess(time.monotonic(), deadline, "the worker did not exit")
             time.sleep(0.01)
         script_runner._kill_tree(worker.pid)  # exited, not reaped
