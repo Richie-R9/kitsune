@@ -44,7 +44,7 @@ try:
 except ImportError:
     sys.exit("websockets is not installed. Reinstall kitsune with its dependencies.")
 
-from . import bridge_control, browser_diagnostics, file_lock, login, private_files, site_helpers
+from . import background, bridge_control, browser_diagnostics, file_lock, login, private_files, site_helpers
 from . import tool_approvals
 from .task_modes import (
     APPROVAL_HEADER, APPROVER_HEADER, CALL_HEADER, CLIENT_HEADER, CLIENT_ID_PATTERN, GATEWAY_TOOL_HEADER,
@@ -58,6 +58,7 @@ from .waits import (
 
 # ── Config ──
 BRIDGE_VERSION = PACKAGE_VERSION
+BACKGROUND_ONLY = os.environ.get("KITSUNE_BACKGROUND_ONLY") == "1"
 API_VERSION = "1"
 HTTP_PORT = int(os.environ.get("KITSUNE_HTTP_PORT", "47651"))
 WS_PORT = int(os.environ.get("KITSUNE_WS_PORT", "47652"))
@@ -4236,6 +4237,12 @@ async def _send_to_extension_raw(action, params=None, timeout=30):
     params = dict(params or {})
     if invalid := _normalize_tab_target(params) or _normalize_window_target(action, params):
         return invalid
+    if BACKGROUND_ONLY and params.get("tabId") is not None:
+        # Recheck at the last dispatch point, including after any approval wait. This
+        # raw inventory is internal and never becomes a tool result.
+        inventory = await _send_to_extension_raw("getTabs", timeout=5)
+        if params["tabId"] not in background.visible_tabs(inventory, _navigation_allowed):
+            return {"error": "Use an inactive web tab opened by this session.", "code": "tab_unavailable"}
     # Identity is transport metadata, never a tool/container argument supplied by the caller.
     params.pop("holdViewedTab", None)
     params.pop("protectUserTabs", None)
@@ -6003,8 +6010,39 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.body_limit = None
         return True
 
+    def _background_request(self):
+        try:
+            command = background.command(self.read_body())
+        except ValueError as exc:
+            self.send_json(400, {"code": "invalid_request", "error": str(exc)})
+            return
+        if not _owner_id.get() or _user_tabs_writable.get():
+            self.send_json(403, {"error": "Background mode requires a read-only client identity."})
+            return
+        self.send_json(200, self.run_async(self._run_background(command), timeout=90))
+
+    @staticmethod
+    async def _run_background(command):
+        if (extension_ws is None or extension_info.get("build") != "signed"
+                or extension_info.get("version") != BRIDGE_VERSION or not extension_info.get("navigationDomains")):
+            return {"code": "extension_required", "error": f"Connect the signed Kitsune {BRIDGE_VERSION} add-on."}
+        await _record_mcp_activity()
+        # Reuse the existing permission, pause, domain and ask-before-act checks. This
+        # endpoint cannot spend a confirmation token or execute a container command.
+        result = await run_command(command)
+        if command["action"] == "tabs" and "tabs" in result:
+            return {"tabs": list(background.visible_tabs(result, _navigation_allowed).values())}
+        return background.result_for_agent(result)
+
     def _dispatch(self, routes):
         path = self.canonical_path()
+        if BACKGROUND_ONLY:
+            # Default-deny the entire normal API, including aliases, GET fallbacks and
+            # future routes. A stock bridge never implements /api/background.
+            if self.command == "POST":
+                routes = {"/api/background": self._background_request, "/api/shutdown": self.handle_shutdown}
+            else:
+                routes = {"/api/status": self.handle_status}
         try:
             permissions = [value for key, value in self.headers.items() if key.lower() == USER_TABS_HEADER.lower()]
             if len(permissions) > 1:
@@ -6032,7 +6070,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if identity and (identity["client"] != _client_id.get() or identity["ownerId"] != _owner_id.get()):
             identity = None
         handoff_token = _handoff_identity.set(identity)
-        checks = _checks_approvals.set(bool(self.headers.get(APPROVER_HEADER)))
+        checks = _checks_approvals.set(BACKGROUND_ONLY or bool(self.headers.get(APPROVER_HEADER)))
         call = self.headers.get(CALL_HEADER) or ""
         call_token = _call_id.set(call if _CLIENT_ID.fullmatch(call) else None)
         script = _script_request.set(self.headers.get(TOOL_HEADER) == tool_approvals.SCRIPT_TOOL)
@@ -6250,6 +6288,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
             "keep_alive_tabs": _active_keep_alive_tabs(),
             "diagnosis": _connection_diagnosis(),
         }
+        if BACKGROUND_ONLY:
+            result["background_only"] = True
+            result.pop("scheduler")
+            result.pop("keep_alive_tabs")
         if _policy["allowedDomains"] or _policy["deniedDomains"]:
             result.update(allowedDomains=_policy["allowedDomains"], deniedDomains=_policy["deniedDomains"])
         if extension_info.get("paused"):  # #762: every agent command is refused until the user resumes
@@ -7319,7 +7361,7 @@ def run(argv=None):
             idle_timeout = _idle_timeout_seconds(os.environ.get(IDLE_TIMEOUT_ENV) or "0")
         except argparse.ArgumentTypeError as exc:
             parser.error(f"{IDLE_TIMEOUT_ENV}: {exc}")
-    if _ask_locked_on_start(args.ask_before_act):
+    if BACKGROUND_ONLY or _ask_locked_on_start(args.ask_before_act):
         _policy.update(ask=True, askLocked=True)
 
     # Separate from the short-lived lifecycle lock held by the spawning MCP
