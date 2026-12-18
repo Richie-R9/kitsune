@@ -71,3 +71,26 @@ class RestrictedHTTPTests(unittest.TestCase):
         status, _, payload = self.send("POST", "/api/background", {OWNER_HEADER: "one"}, {"action": "tabs"})
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(payload)["code"], "extension_required")
+
+
+class StartupTests(unittest.TestCase):
+    def test_waits_for_hello_and_submits_only_once(self):
+        from unittest.mock import patch
+        from kitsune import background_server as server
+        waiting = {"background_only": True}
+        ready = {**waiting, "extension_connected": True, "extension_build": "signed"}
+        with patch.object(server, "client") as client, patch.object(server.time, "sleep"):
+            client.get.side_effect = [waiting, {**waiting, "extension_connected": True}, ready]
+            client.post.return_value = {"error": "timeout"}
+            self.assertEqual(server.request("newTab", url="https://example.com"), {"error": "timeout"})
+            self.assertEqual(client.get.call_count, 3)
+            client.post.assert_called_once_with("/api/background", {"action": "newTab", "url": "https://example.com"},
+                                               timeout=95, start_bridge=False)
+
+    def test_never_uses_general_bridge(self):
+        from unittest.mock import patch
+        from kitsune import background_server as server
+        with patch.object(server, "client") as client:
+            client.get.return_value = {"extension_connected": True, "extension_build": "signed"}
+            self.assertIn("error", server.request("tabs"))
+            client.post.assert_not_called()

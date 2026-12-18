@@ -2,6 +2,7 @@
 
 import os
 import secrets
+import time
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -21,10 +22,21 @@ client.owner_id = "zen-" + secrets.token_hex(16)
 
 
 def request(action: str, **args) -> dict:
-    result = client.post("/api/background", {"action": action, **args}, timeout=95)
-    if result.get("error") == "Not found":
-        return {"error": "An unrestricted bridge is running. Stop it before starting background mode."}
-    return result
+    # Zen may throttle the extension reconnect timer while backgrounded. Wait
+    # for its hello using only status probes. Never retry a submitted action.
+    deadline = time.monotonic() + 35
+    while True:
+        status = client.get("/api/status")
+        if status.get("error"):
+            return {"error": status["error"]}
+        if status.get("background_only") is not True:
+            return {"error": "Stop the unrestricted bridge before starting background mode."}
+        if status.get("extension_connected") and status.get("extension_build"):
+            break
+        if time.monotonic() >= deadline:
+            return {"code": "extension_required", "error": "Open Zen and check that Kitsune is enabled."}
+        time.sleep(0.3)
+    return client.post("/api/background", {"action": action, **args}, timeout=95, start_bridge=False)
 
 
 @server.tool()

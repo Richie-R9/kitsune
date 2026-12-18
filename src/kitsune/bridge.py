@@ -59,6 +59,7 @@ from .waits import (
 # ── Config ──
 BRIDGE_VERSION = PACKAGE_VERSION
 BACKGROUND_ONLY = os.environ.get("KITSUNE_BACKGROUND_ONLY") == "1"
+_background_peer = contextvars.ContextVar("background_peer", default=None)
 API_VERSION = "1"
 HTTP_PORT = int(os.environ.get("KITSUNE_HTTP_PORT", "47651"))
 WS_PORT = int(os.environ.get("KITSUNE_WS_PORT", "47652"))
@@ -4271,6 +4272,8 @@ async def _send_to_extension_raw(action, params=None, timeout=30):
     elif post_action_snapshot == "full":
         params.setdefault("snapshot", "full")
     ws = extension_ws
+    if BACKGROUND_ONLY and (ws is None or ws is not _background_peer.get()):
+        return {"error": "Zen connection changed. Check your tabs before continuing.", "code": "connection_changed"}
     if not ws:
         return _disconnected_error(
             "Kitsune extension not connected. Open Firefox or Zen and make sure the Kitsune extension is loaded.",
@@ -6026,10 +6029,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if (extension_ws is None or extension_info.get("build") not in ("signed", "background")
                 or extension_info.get("version") != BRIDGE_VERSION or not extension_info.get("navigationDomains")):
             return {"code": "extension_required", "error": f"Connect the signed Kitsune {BRIDGE_VERSION} add-on."}
-        await _record_mcp_activity()
-        # Reuse the existing permission, pause, domain and ask-before-act checks. This
-        # endpoint cannot spend a confirmation token or execute a container command.
-        result = await run_command(command)
+        # Never apply a permission check from one connected profile to another.
+        peer = _background_peer.set(extension_ws)
+        try:
+            await _record_mcp_activity()
+            # Reuse the existing pause, domain and ask-before-act checks. No
+            # confirmation token or container command passes the input contract.
+            result = await run_command(command)
+        finally:
+            _background_peer.reset(peer)
         if command["action"] == "tabs" and "tabs" in result:
             return {"tabs": list(background.visible_tabs(result, _navigation_allowed).values())}
         return background.result_for_agent(result)

@@ -324,8 +324,11 @@ class BridgeClient:
                         return _bridge_unavailable(error)
                 with open(LOG_FILE, "ab") as log:
                     log_start = log.tell()
+                    # A background server can be launched in an arbitrary project directory.
+                    # Keep it from shadowing the installed bridge with project-local modules.
+                    flags = ["-I", "-u"] if os.environ.get("KITSUNE_BACKGROUND_ONLY") == "1" else []
                     process = subprocess.Popen(
-                        [sys.executable, "-m", "kitsune.bridge"],
+                        [sys.executable, *flags, "-m", "kitsune.bridge"],
                         stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                         start_new_session=True,  # outlive this process
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
