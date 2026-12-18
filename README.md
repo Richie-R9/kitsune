@@ -1,5 +1,7 @@
 # Kitsune
 
+> **Zen fork** — See [Background tabs in Zen](BACKGROUND.md) for the restricted server, testing and updates. The instructions below install the full upstream toolset.
+
 <!-- mcp-name: io.github.junyeong-nero/kitsune -->
 
 ![Kitsune: an orange fox in a browser window, connecting your browser and your AI agent](https://raw.githubusercontent.com/junyeong-nero/kitsune/main/assets/kitsune-hero.png)
