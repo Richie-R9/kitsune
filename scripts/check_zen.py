@@ -26,7 +26,7 @@ REPO = "https://api.github.com/repos/junyeong-nero/kitsune/"
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
 ORIGINAL = "kitsune@junyeong-nero.github.io"
 CUSTOM = "background@kitsune.local"
-RELEASE_SHA256 = "9705bb9f7744f1331e3b19771908eb43abd9d20f8be73f74f1f4d2608fddc449"
+RELEASE_SHA256 = "6056b26d3837482840a8021cfa94a0bb9a16a8c6617e38ade8bebe84b9501c27"
 
 
 def require(condition, message):

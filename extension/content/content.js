@@ -361,6 +361,11 @@
   // IDs only: preserve element_removed after pruning without retaining detached nodes.
   // Like refMap, this belongs to this document/injection, never a later generation.
   const removedRefs = new Set();
+  // The lines a listed ref's element was under (#778): its ancestors' `role "name"`, nearest
+  // first, one per line, as the last snapshot that listed the ref had them. partial: a scoped
+  // snapshot, which has the lines up to its scope only. Strings, like removedRefs: a removed
+  // element's place stays known without its node.
+  const refContexts = new Map();
   let refCounter = 0;
   let lastActedElement = null;
   // The element the last hover pointed at. A real pointer would still be inside its ancestors,
@@ -815,7 +820,7 @@
       'openedPopup':           () => takeOpenedPopup(),
       'fill':                  () => fillFieldSafe(msg.selector, msg.value, msg.first),
       'find':                  () => findElements(msg.query),
-      'sameElement':           () => sameElement(msg.label),
+      'sameElement':           () => sameElement(msg.label, msg.removed),
       // @kitsune-dev-only:start
       'executeJS':             () => settingsReachable() ? settingsRefusal() : executeJS(msg.code, msg.selector),
       'waitForResult':         () => settingsReachable() ? settingsRefusal()
@@ -851,7 +856,7 @@
       'getBounds':             () => getBounds(msg.selector),
       'getComputedStyle':      () => getComputedStyleFor(msg.selector, msg.properties),
       'getReadability':        () => getReadability(),
-      'getMarkdown':           () => getMarkdown(msg.selector),
+      'getMarkdown':           () => getMarkdown(msg.selector, msg.lines === true),
       'selectOption':          () => selectOption(msg.selector, msg.value, msg.byText, msg.first, msg.values),
       'checkBox':              () => checkBox(msg.selector, msg.checked, msg.first),
       'focusElement':          () => focusEl(msg.selector, msg.first),
@@ -893,7 +898,8 @@
     const respond = result => sendResponse(withActionDialogs(msg.dialogsSince,
       withVisibility(msg.action, withRoleHint(msg, withSnapshotStateResolution(msg, result)))));
     try {
-      if (['click', 'type', 'fill', 'selectOption', 'checkBox', 'keypress', 'submitForm'].includes(msg.action)) {
+      if (['click', 'doubleClick', 'drag', 'type', 'fill', 'selectOption', 'checkBox', 'keypress',
+        'submitForm'].includes(msg.action)) {
         lastActedElement = null;
       }
       // Found/not-found on any selector-taking tool is a value oracle too, so
@@ -1998,7 +2004,9 @@
       }
     }
     visit(root, 0);
-    if (mode === 'labels') return entries.filter(entry => entry.el);
+    if (mode === 'labels') {
+      return Object.assign(entries.filter(entry => entry.el), { above: entry => linesAbove(entries, entry) });
+    }
 
     const record = () => {
       const signatures = new Map();
@@ -2245,10 +2253,16 @@
       }
       truncated = kept.size < entries.length;
     }
+    const partial = root !== document.body, contexts = new Map();
     for (const entry of selected) {
       if (entry.ref) {
         refMap[entry.ref] = entry.el || entry.source;
         elementRefs.set(entry.el || entry.source, entry.ref);
+        // A whole-page snapshot's lines are not replaced by a later scoped one's, which has fewer.
+        if (entry.el && !(partial && refContexts.get(entry.ref)?.partial === false)) {
+          if (!contexts.has(entry.parent)) contexts.set(entry.parent, { above: linesAbove(entries, entry), partial });
+          refContexts.set(entry.ref, contexts.get(entry.parent));
+        }
       }
     }
     let snapshot = selected.map(entry => entry.line).join('\n');
@@ -2290,17 +2304,32 @@
   // ref from another document (#459). A readable cross-origin frame's elements are not seen
   // here, so a page listing one has no answer, as has a label with no or several elements.
   // href: that element's destination when it is a link with one (linkDestination).
-  function sameElement(label) {
+  // removed: a ref of this document whose element the page removed (#778). The one element is
+  // then the answer only where the removed one was: under the same lines (refContexts), all of
+  // them, or those a scoped snapshot had, which must be at least one.
+  function sameElement(label, removed) {
     const entries = getSnapshot(undefined, false, null, null, false, undefined, 'labels', false, false);
     if (entries.some(entry => entry.frameId)) return {};
     const matches = entries.filter(entry => entry.label === label);
     if (matches.length !== 1) return {};
+    if (removed !== undefined) {
+      const before = refContexts.get(removed), now = entries.above(matches[0]);
+      if (!before || !(before.partial ? before.above && (now === before.above || now.startsWith(before.above + '\n'))
+        : now === before.above)) return {};
+    }
     const field = fieldIdentity(matches[0].el);
     return { ref: issueRef(matches[0].el), ...(linkDestination(matches[0]) ? { href: matches[0].href } : {}),
       ...(field ? { field, documentUrl: documentUrl() } : {}) };
   }
 
   const documentUrl = () => window.location?.href ?? globalThis.location?.href;
+
+  // The `role "name"` of every line a snapshot entry is under, nearest first, one per line (#778).
+  function linesAbove(entries, entry) {
+    const labels = [];
+    for (let i = entry.parent; i >= 0; i = entries[i].parent) if (entries[i].label) labels.push(entries[i].label);
+    return labels.join('\n');
+  }
 
   // What tells a native field apart beyond its `role "name"` (#616): a script's stale field ref is
   // followed only to a field with the same identity, in a document at the same URL.
@@ -2338,6 +2367,62 @@
   };
   // Longer text belongs to a container; it can match the whole query but not single terms.
   const FIND_TEXT_TERM_LIMIT = 200;
+  // A field's label, which a query words it by (#779): what names the field in a snapshot (a
+  // <label>, aria-labelledby or aria-label), else its caption. A design tool's sidebar puts a
+  // caption beside a field in wrappers that hold nothing else, and names neither the field nor
+  // its one-letter label. The caption is the text, aria-label and title of the wrappers that hold
+  // this field and no other control, up to FIND_CAPTION_LEVELS of them and FIND_CAPTION_LIMIT
+  // characters: a row that also holds a link or a paragraph is not a caption.
+  // A field with a placeholder or title in words keeps that for its name and gets no caption.
+  const FIND_CAPTION_LEVELS = 6;
+  const FIND_CAPTION_LIMIT = 40;
+  const FIND_CONTROLS = 'a, button, input, select, textarea, summary, [role], [onclick], [tabindex], [contenteditable]';
+  // As a <label>'s text is capped (labelText): a paragraph that aria-labelledby points at is not a
+  // name to match single words against.
+  const FIND_LABEL_LIMIT = 80;
+  // During one find: a wrapper -> the length of its text and how many controls it holds. The
+  // fields of a grid or a table share their wrappers, and counting anew for each field made a
+  // find take time with the square of their number.
+  let findWrappers = null;
+  function findWrapper(node) {
+    let facts = findWrappers?.get(node);
+    if (!facts) {
+      facts = { length: (node.textContent || '').length, counted: null,
+        // Counted when asked: a wrapper too long to be a caption, which may hold the whole page, is not.
+        get controls() {
+          this.counted ??= Array.from(node.querySelectorAll(FIND_CONTROLS)).filter(isInteractiveElement).length;
+          return this.counted;
+        } };
+      findWrappers?.set(node, facts);
+    }
+    return facts;
+  }
+  function findFieldLabel(el) {
+    if (!isLabeledField(el)) return '';
+    const named = labelledByText(el) || findLabel(el);
+    if (named) return String(named).replace(/\s+/g, ' ').trim().slice(0, FIND_LABEL_LIMIT);
+    if (/\p{L}/u.test(`${el.placeholder || ''}${el.title || ''}`)) return '';
+    const names = [];
+    let text = '';
+    const body = docOf(el).body;
+    // A select's options and a textarea's text are the field's own content, not its caption's.
+    const own = (el.textContent || '').length;
+    for (let node = flatParent(el), level = 0; node && node !== body && level < FIND_CAPTION_LEVELS;
+      node = flatParent(node), level++) {
+      if (!node.querySelectorAll) break;
+      // textContent bounds the rendered text, and is cheap on a wrapper that holds a whole page.
+      const wrapper = findWrapper(node);
+      if (wrapper.length - own > FIND_CAPTION_LIMIT * 5 || wrapper.controls !== 1) break;
+      // As a <label>'s text is read: without the field's own content.
+      const shown = textWithout(node, el).replace(/\s+/g, ' ').trim();
+      if (shown.length > FIND_CAPTION_LIMIT) break;
+      text = shown;
+      for (const name of [node.getAttribute('aria-label'), node.getAttribute('title')]) {
+        if (name && names.join(' ').length + name.length <= FIND_CAPTION_LIMIT) names.push(name.trim());
+      }
+    }
+    return [...names, text].filter(Boolean).join(' ');
+  }
 
   // Lowercase words, with camelCase and kebab/snake-case ids split apart.
   function findWords(value) {
@@ -2394,21 +2479,56 @@
     if (!parsed.terms.length) return { results: [], hint: FIND_NO_MATCH_HINT };
     const scored = [];
     const candidates = deepQuerySelectorAll('a, button, input, select, textarea, [role], [onclick], label, h1, h2, h3, h4, h5, h6, p, span, div, li, td, th, img');
-    for (const el of candidates) {
-      if (isHidden(el)) continue;
-      const match = scoreMatch(el, parsed);
-      if (match) scored.push({ el, ...match });
+    findWrappers = new Map();
+    try {
+      for (const el of candidates) {
+        if (isHidden(el)) continue;
+        const match = scoreMatch(el, parsed);
+        if (match) scored.push({ el, ...match });
+      }
+    } finally {
+      findWrappers = null;
     }
     if (!scored.length) return { results: [], hint: FIND_NO_MATCH_HINT };
 
     // Drop weak partial matches: keep elements matching at least half as many terms as the best.
     const bestMatched = Math.max(...scored.map(entry => entry.matched));
-    const kept = scored.filter(entry => entry.matched * 2 >= bestMatched);
+    const kept = withoutNestedMatches(scored.filter(entry => entry.matched * 2 >= bestMatched));
     // Between equal scores, the element with less text is the more specific one.
     kept.sort((a, b) => b.score - a.score || a.textLength - b.textLength);
     return {
-      results: kept.slice(0, FIND_LIMIT).map(entry => ({ ...makeResult(entry.el), score: entry.score })),
+      results: kept.slice(0, FIND_LIMIT).map(entry => ({ ...makeResult(entry.el), score: entry.score,
+        // A field has no text of its own: the label it was found by says which field it is (#779).
+        ...(entry.label ? { label: entry.label.slice(0, 120) } : {}) })),
     };
+  }
+
+  // One match per nest (#779). A caption's wrappers each have its text, and so match as it does: of
+  // elements that are not controls, one that holds another match of as many terms is left out, so
+  // the innermost is listed. A wrapper that matches more terms than anything in it stays, and so
+  // does one with text of its own beside its children: that text is in no other match.
+  // The text inside a control that matches as many terms is left out too, when the control is
+  // named by its content (FIND_NAMED_BY_CONTENT) and that text is at least half of it: a button's
+  // inner span is the button. The heading of a dialog, the paragraphs of a wrapper that is only
+  // focusable (tabindex) and one line of a card that is a link are not.
+  const FIND_NAMED_BY_CONTENT = new Set(['button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
+    'option', 'treeitem', 'checkbox', 'radio', 'switch']);
+  function withoutNestedMatches(matches) {
+    const byElement = new Map(matches.map(entry => [entry.el, entry]));
+    const inside = new Map();  // a matched element -> the most terms a match inside it has
+    const inControl = new Set();
+    for (const entry of matches) {
+      for (let node = flatParent(entry.el); node; node = flatParent(node)) {
+        const outer = byElement.get(node);
+        if (!outer) continue;
+        if (outer.byContent && outer.matched >= entry.matched && entry.textLength * 2 >= outer.textLength) {
+          inControl.add(entry);
+        }
+        if ((inside.get(node) ?? 0) < entry.matched) inside.set(node, entry.matched);
+      }
+    }
+    return matches.filter(entry => entry.interactive ||
+      (!inControl.has(entry) && ((inside.get(entry.el) ?? 0) < entry.matched || directText(entry.el))));
   }
 
   function makeResult(el) {
@@ -2428,6 +2548,7 @@
   // Each term counts once, at the weight of the best field it matches.
   function scoreMatch(el, { terms, phrases }) {
     const text = redactedText(el, false, true).replace(/\s+/g, ' ').trim();
+    const label = findFieldLabel(el);
     const role = el.getAttribute('role') || inferRole(el) ||
       (/^H[1-6]$/.test(el.tagName) ? 'heading' : el.tagName === 'IMG' ? 'img' : '');
     const fields = [
@@ -2440,6 +2561,7 @@
       [el.name, 2],
       // Matching on a sensitive value would let queries probe it.
       [isSensitiveField(el) ? '' : el.value, 2],
+      [label, 5],
     ].filter(([value]) => value && typeof value === 'string').map(([value, weight]) => {
       const words = findWords(value);
       const joined = ` ${words.join(' ')} `;
@@ -2468,8 +2590,12 @@
     let score = termScore * (matched / terms.length);
     if (matched === terms.length) score += 4;
     score += Math.max(0, ...fields.map(field => field.phrase)) * 3;
-    if (isInteractiveElement(el)) score += 1;
-    return { score: Math.round(score * 100) / 100, matched, textLength: text.length };
+    const interactive = isInteractiveElement(el);
+    if (interactive) score += 1;
+    // What has no text is as specific as its name is long (#779): a field's label, and a button's
+    // aria-label, so that the two tie as they did when neither counted.
+    return { score: Math.round(score * 100) / 100, matched, interactive, byContent: FIND_NAMED_BY_CONTENT.has(role),
+      textLength: (text || label || el.getAttribute('aria-label') || '').length, ...(label ? { label } : {}) };
   }
 
   // ── Opened popups (#329) ──
@@ -2984,6 +3110,17 @@
     return host;
   }
 
+  // CodeMirror 6 owns the document; its editing host can contain just a viewport. Even
+  // the absence of a gap is no guarantee that a DOM range covers the whole model (#796).
+  function refuseEditorReplacement(el) {
+    if (!isEditableRegion(el)) return null;
+    const host = editingHost(el);
+    if (!host.matches?.('.cm-content')) return null;
+    return { ...actionError('Cannot safely select or replace the whole CodeMirror document; nothing was changed',
+      'not_editable', 'The editor may show only part of the document. Use a whole-document control provided by the page.',
+      { tag: host.tagName.toLowerCase(), reason: 'codemirror_document' }), retryable: false };
+  }
+
   function selectionInside(el) {
     const selection = (docOf(el).defaultView || window).getSelection();
     if (!selection?.rangeCount) return null;
@@ -3143,7 +3280,7 @@
     if (!['INPUT', 'TEXTAREA'].includes(el.tagName) && !isEditableRegion(el)) {
       return notFillable(el, 'input or textarea');
     }
-    const refused = refuseFieldWrite(el);
+    const refused = refuseFieldWrite(el) || (clear && refuseEditorReplacement(el));
     if (refused) return refused;
     lastActedElement = lastFilledField = el;
 
@@ -3183,7 +3320,7 @@
 
     const target = getEditableTarget(el);
     if (!target) return { error: 'Element is not editable' };
-    const refused = refuseFieldWrite(target);
+    const refused = refuseFieldWrite(target) || (clear && refuseEditorReplacement(target));
     if (refused) return refused;
     lastFilledField = target;
 
@@ -3456,6 +3593,8 @@
   // sees beforeinput and input (#255). prevented: the page cancelled the replacement or the
   // clearing, so the content is as the page left it (#289).
   function fillEditable(host, value, pierced) {
+    const refused = refuseEditorReplacement(host);
+    if (refused) return refused;
     lastActedElement = lastFilledField = host;
     const range = docOf(host).createRange();
     range.selectNodeContents(host);
@@ -4612,6 +4751,17 @@
   const ROLE_ATTRIBUTE =
     /^\[\s*([\w-]+)\s*(?:([*^$]?=)\s*(?:(["'])((?:\\[\s\S]|(?!\3)[^\\])*)\3\s*([is])?|(-?\d+|true|false)|\/((?:\\[\s\S]|\[(?:\\[\s\S]|[^\]\\])*\]|[^\\/[])+)\/([a-z]*)))?\s*\]$/i;
 
+  // Suggest a complete standalone selector only for a simple literal. Don't drop a chain,
+  // another filter, or turn a malformed regex into the name of a different target (#803).
+  const SIMPLE_LITERAL = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} _-]{0,59}$/u;
+  function roleNameHint(selector) {
+    const match = /^role\s*=\s*([a-z][\w-]*)\s*\[\s*name\s*=([^\]]*)\]$/i.exec(selector.trim());
+    const name = match && normalizeSelectorText(match[2]);
+    return name && SIMPLE_LITERAL.test(name)
+      ? `Quote the name: role=${match[1]}[name="${name}"]. ${UNSUPPORTED_SELECTOR_HINT}`
+      : UNSUPPORTED_SELECTOR_HINT;
+  }
+
   // role=button[name="Save"] matches the whole name ignoring case, [name="Save"s] exactly;
   // internal:role (getByRole) takes [name="Save"i] as a substring. [name=/Save/i] tests the
   // name with a regex. Also [level=N] and [include-hidden]; hidden elements are skipped otherwise.
@@ -4636,7 +4786,7 @@
       } else if (key === 'include-hidden' && (!attr[2] || (attr[2] === '=' && /^(?:true|false)$/i.test(attr[6] || '')))) {
         part.includeHidden = !attr[2] || attr[6].toLowerCase() === 'true';
       } else {
-        throw unsupportedSelector(selector, `the role= attribute ${rest.slice(0, end)}`);
+        throw unsupportedSelector(selector, `the role= attribute ${rest.slice(0, end)}`, roleNameHint(selector));
       }
       rest = rest.slice(end).trim();
     }
@@ -4756,7 +4906,7 @@
         return redacted.get(doc);
       },
     };
-    let matches = null;
+    let matches = null, listed = false;
     for (const part of parts) {
       if (part.kind === 'ref') {
         matches = [refElement(part.ref)];
@@ -4773,9 +4923,14 @@
         for (const scope of matches || [null]) {
           for (const el of partMatches(part, scope, scan, selector)) found.add(el);
         }
+        if (!found.size && part.kind === 'role' && part.role === 'button' && matches?.length !== 0) {
+          for (const el of listedButtons(part, matches)) found.add(el);
+          listed ||= found.size > 0;
+        }
         matches = [...found];
       }
     }
+    if (listed && matches.length) snapshotStateResolutions.set(selector, { listed_as_button: true });
     return matches;
   }
 
@@ -4820,9 +4975,10 @@
       const level = Number(el.getAttribute('aria-level')) || Number(/^H([1-6])$/.exec(el.tagName)?.[1]);
       if (level !== part.level) return false;
     }
-    if (!part.name) return true;
-    const { op, caseSensitive, value, regex } = part.name;
-    let name = normalizeSelectorText(accessibleName(el));
+    return !part.name || roleNameMatches(part.name, normalizeSelectorText(accessibleName(el)));
+  }
+
+  function roleNameMatches({ op, caseSensitive, value, regex }, name) {
     if (regex) {
       regex.lastIndex = 0;
       return regex.test(name);
@@ -4833,6 +4989,30 @@
     if (op === '^=') return name.startsWith(wanted);
     if (op === '$=') return name.endsWith(wanted);
     return name === wanted;
+  }
+
+  // What snapshots list as `button "name"` without the role (#773): an element that is only
+  // clickable (a click handler, a tabindex) and no wrapper of other controls. A role=button part
+  // that no element with the role matches names those, by the name their line prints, so the
+  // line an agent read is a selector that acts on it; the reply says listed_as_button. scopes:
+  // the elements an earlier part matched, null for the page.
+  function listedButtons(part, scopes) {
+    if (part.level != null) return [];
+    // A snapshot walk only when the page has an element one could list so.
+    const clickable = el => (el.onclick || el.hasAttribute('tabindex')) && targetRole(el) !== 'button';
+    if (!deepQuerySelectorAll('*').some(clickable)) return [];
+    // Below a scope in its tree or in a shadow root there, where a part searches (queryTreeSelectorAll).
+    const parent = el => el.parentElement || (el.parentNode?.nodeType === 11 ? el.parentNode.host : null);
+    const inside = el => {
+      for (let up = parent(el); up; up = parent(up)) if (scopes.includes(up)) return true;
+      return false;
+    };
+    return getSnapshot(undefined, false, null, null, false, undefined, 'labels', false, false)
+      .filter(({ el, role, name }) => role === 'button' && targetRole(el) !== 'button' &&
+        (!scopes || inside(el)) &&
+        (part.includeHidden || (isRendered(el) && !el.closest('[aria-hidden="true"]'))) &&
+        (!part.name || roleNameMatches(part.name, normalizeSelectorText(name))))
+      .map(entry => entry.el);
   }
 
   // The labels internal:label= (getByLabel) matches, as Playwright reads them: the
@@ -4992,8 +5172,7 @@
       `${actionable.length} elements match the selector; nothing was dispatched`,
       'Act on one element: pass its ref from state.candidates or a new browser_snapshot, or a more ' +
         'specific selector. first: true acts on the first match.',
-      { selector, matches: actionable.length,
-        candidates: actionable.slice(0, AMBIGUOUS_CANDIDATE_LIMIT).map(targetSummary) });
+      { selector, matches: actionable.length, candidates: ambiguousCandidates(actionable) });
     throw new ActionError(error, details);
   }
 
@@ -5079,6 +5258,54 @@
   function targetSummary(el) {
     return { ref: issueRef(el), role: el.getAttribute('role') || inferRole(el) || el.tagName.toLowerCase(),
       name: String(accessibleName(el)).trim().slice(0, 80) };
+  }
+
+  // Only enrich otherwise identical candidates, and only when the context distinguishes them.
+  function ambiguousCandidates(matches) {
+    const elements = matches.slice(0, AMBIGUOUS_CANDIDATE_LIMIT);
+    const candidates = elements.map(targetSummary);
+    const same = (a, b) => a.role === b.role && a.name === b.name;
+    const contexts = candidates.map((candidate, i) =>
+      candidates.some(other => other !== candidate && same(candidate, other)) ? candidateContext(elements[i]) : '');
+    candidates.forEach((candidate, i) => {
+      if (contexts[i] && candidates.some((other, j) => same(candidate, other) && contexts[i] !== contexts[j])) {
+        candidate.context = contexts[i];
+      }
+    });
+    return candidates;
+  }
+
+  // Never read the row or section as a whole: it may contain fields and unrelated page text.
+  // Use an explicit name or a static label (a direct heading, legend or row header) only.
+  function candidateContext(el) {
+    const body = docOf(el).body;
+    for (let node = flatParent(el), depth = 0; node && node !== body && depth < 8; node = flatParent(node), depth++) {
+      const role = targetRole(node);
+      if (node.tagName !== 'SECTION' && !['region', 'group', 'row'].includes(role)) continue;
+      if (isEditableRegion(node) || hiddenByAttribute(node) || holdsSensitiveText(node)) continue;
+      let text = node.getAttribute('aria-label');
+      if (!text) {
+        const id = node.getAttribute('aria-labelledby');
+        const label = id ? elementByIdNear(node, id.trim()) : candidateHeader(node, role === 'row');
+        if (!label || label.children.length || !/^(H[1-6]|LEGEND|TH|TD|SPAN|DIV|LABEL)$/.test(label.tagName) ||
+            isInteractiveElement(label) || !isRendered(label) || hiddenByAttribute(label)) continue;
+        text = redactedText(label, true);
+      }
+      const context = normalizeSelectorText(text).slice(0, 60);
+      if (context) return context;
+    }
+    return '';
+  }
+
+  function candidateHeader(node, row) {
+    for (let i = 0; i < 16 && i < node.children.length; i++) {
+      const child = node.children[i];
+      if (row) {
+        if (targetRole(child) === 'rowheader' ||
+            (child.tagName === 'TH' && !['col', 'colgroup'].includes(child.getAttribute('scope')))) return child;
+      } else if (targetRole(child) === 'heading' || child.tagName === 'LEGEND') return child;
+    }
+    return null;
   }
 
   // The name ambiguous_target candidates and role= selectors use (never a field value).
@@ -5448,13 +5675,31 @@
   const QUERY_BUILTIN_FIELDS = new Set([...DEFAULT_FIELDS, 'html', 'bounds', 'attrs']);
   const QUERY_LIMIT = 500;
 
+  // A query is still native CSS only. Show a scoped link example, not a fallback selector.
+  function queryTextHint(selector) {
+    const match = /^text\s*=\s*(.*)$/i.exec(normalizeSelectorText(selector));
+    if (!match) return '';
+    const quoted = /^(["'])(.*)\1$/.exec(match[1]);
+    const text = quoted ? quoted[2].trim() : match[1];
+    if (!SIMPLE_LITERAL.test(text)) return '';
+    const shown = '" ".join(r["text"].split())';
+    const test = quoted ? `${shown} == "${text}"` : `"${text}".lower() in ${shown}.lower()`;
+    return `For links (adapt the CSS scope): [r for r in tab.query("nav a[href]", fields=["text", "href"], ` +
+      `limit=50) if ${test}]. `;
+  }
+
   function queryElements(selector, fields, limit, full = false) {
     if (!selector) return { error: 'queryElements requires selector' };
     if (valueSelectorBlocked(selector)) return { error: VALUE_SELECTOR_ERROR };
     const notCss = () => unsupportedSelector(selector,
       'query accepts native CSS only, not refs or Playwright selector forms',
-      'Use tab.query("#id", fields=["text"], limit=20) with CSS. For text matching, filter a scoped ' +
-      'snapshot or bounded query in Python; query does not resolve :has-text, text=/role= or snapshot refs.');
+      (queryTextHint(selector) || 'Use tab.query("#id", fields=["text"], limit=20) with CSS. ') +
+      'For text matching, filter a scoped ' +
+      'snapshot or bounded query in Python; query does not resolve :has-text, text=/role=, >> chains or ' +
+      // #780: an action's `css >> nth=2` chain, passed on to a query. A query lists 50 rows unless
+      // told, and an action's nth counts every match, so the hint asks for the most a query lists.
+      'snapshot refs.' + (/>>\s*nth=/.test(selector)
+        ? ' For the nth match, index the rows: tab.query(css, limit=500)[n].' : ''));
     let nodes;
     try { nodes = document.querySelectorAll(selector); } catch (e) {
       return errorResult(e?.name === 'SyntaxError' ? notCss() : e);
@@ -5519,7 +5764,18 @@
     const unknownFields = !items.length ? [] : [...new Set(want.map(String))]
       .filter(f => !QUERY_BUILTIN_FIELDS.has(f) && !items.some(row => Object.hasOwn(row, f)));
     const roleHint = nodes.length ? null : roleSelectorHint(selector, false) || snapshotStateSelectorHint(selector);
+    // Rows that are lines of a preformatted editor (#777), when that loses something: the text
+    // field trimmed the indentation of a row (trimmed), or the rows are the editor or its lines and
+    // the editor has not mounted its whole file (partial). editor says so. A link in a rich-text
+    // editor, or its paragraphs when nothing is trimmed, are rows like any other.
+    const editorHost = nodes.length ? preformattedEditorOf(nodes[0]) : null;
+    const trimmed = !!editorHost && want.includes('text') && Array.from(nodes).slice(0, items.length)
+      .some(el => /^[ \t]+\S/.test(renderedText(el)));
+    const ofEditor = editorHost && (trimmed || nodes[0] === editorHost || nodes[0].parentElement === editorHost);
+    const { lines: editorText, ...editorCoverage } = (ofEditor && editorLines(editorHost)) || {};
+    const editorRead = editorText && (trimmed || editorCoverage.partial);
     return { count: items.length, total: nodes.length, truncated: nodes.length > items.length, items,
+             ...(editorRead && { editor: { lines: editorText.length, ...editorCoverage, ...(trimmed && { trimmed }) } }),
              ...(Object.keys(clipped).length && { clipped }), ...(unknownFields.length && { unknownFields }),
              ...(roleHint && { hint: roleHint }) };
   }
@@ -5699,14 +5955,133 @@
     };
   }
 
+  // ── Preformatted editors (#777) ──
+  // An editor whose white-space is preformatted keeps the spaces and line breaks of its text:
+  // in a code editor (CodeMirror's .cm-content) indentation and blank lines are content. A
+  // query's text field trims a line and Markdown collapses its spaces, so a caller that asks for
+  // such an editor's lines gets them as they are (tab.editor). Rich-text editors are preformatted
+  // too (ProseMirror, Quill, Slate and Lexical all set pre-wrap or break-spaces, as CodeMirror
+  // does when it wraps lines), so the style does not say that an editor holds code: nothing reads
+  // as lines unless it was asked for, and Markdown reads every editor as it did.
+  function isPreformattedEditor(el) {
+    if (!el || !isEditableRegion(el)) return false;
+    // Not pre-line, which keeps line breaks and collapses the spaces an indentation is made of.
+    return ['pre', 'pre-wrap', 'break-spaces'].includes(styleOf(el)?.whiteSpace);
+  }
+
+  // The editor that holds el, as its editing host; null for anything else.
+  function preformattedEditorOf(el) {
+    let host = null;
+    for (let node = el; node && isEditableRegion(node); node = node.parentElement) host = node;
+    return isPreformattedEditor(host) ? host : null;
+  }
+
+  // The editor a request for el's lines means: the one el is or is in, else the one el holds
+  // when it holds one (CodeMirror's .cm-editor and .cm-scroller around its .cm-content).
+  function editorFor(el) {
+    if (isEditableRegion(el)) return preformattedEditorOf(el);
+    const hosts = Array.from(el.querySelectorAll?.('[contenteditable]') || []).filter(isEditingHost);
+    return hosts.length === 1 ? preformattedEditorOf(hosts[0]) : null;
+  }
+
+  // Elements that are empty by nature: no stand-in for lines an editor has not mounted.
+  const EDITOR_VOID_TAGS = new Set(['IMG', 'HR', 'VIDEO', 'AUDIO', 'CANVAS', 'IFRAME', 'EMBED', 'OBJECT', 'INPUT', 'svg']);
+
+  // root's text as the lines it shows, each as it is: a block element or a <br> ends a line, and a
+  // block that holds only a <br> is an empty line. null when root's text is sensitive.
+  //
+  // An editor of a long file mounts the lines in view and stands in for the rest with empty
+  // blocks of their height (CodeMirror's .cm-gap), so only part of the file is in the page:
+  // partial. Each such block counts as the lines of the median line's height that fit in it,
+  // which gives every line its number in the file: runs is [[first number, count], ...], one run
+  // for each stretch of lines without a block among them. CodeMirror keeps the line with the
+  // cursor mounted when it is out of view, so a read is often line 1, a block, then the lines
+  // in view. above and below count the lines before the first and after the last.
+  //
+  // estimated: the numbers are not known to be right. Lines that wrap are taller than one line,
+  // so the count of a block is a guess unless white-space is pre; an editor that is not displayed
+  // has no heights at all (no runs then); and something the editor shows in place of text, as a
+  // folded block or the middle of a very long line, hides lines or text without a block. Such a
+  // stand-in is an element inside the editor that is not editable: its text is not the file's
+  // (a placeholder, an inline suggestion) and is left out, and unless it is aria-hidden, as a
+  // placeholder is, it is counted in replaced.
+  function editorLines(root) {
+    if (holdsSensitiveText(root) || redactedText(root) !== root.textContent) return null;
+    const lines = [], heights = [], gaps = [];
+    let current = null, replaced = 0;
+    const close = () => { if (current !== null) { lines.push(current); current = null; } };
+    const heightOf = el => el.getBoundingClientRect?.().height || 0;
+    const walk = node => {
+      for (const child of node.childNodes) {
+        if (child.nodeType === 3) {
+          child.textContent.split('\n').forEach((part, i) => {
+            if (i) close();
+            current = (current ?? '') + part;
+          });
+        } else if (child.nodeType !== 1) continue;
+        else if (child.tagName === 'BR') {
+          current ??= '';
+          close();
+        } else if (separatesText(child) && !child.firstChild && !EDITOR_VOID_TAGS.has(child.tagName)) {
+          close();
+          gaps.push({ at: lines.length, height: heightOf(child) });
+        } else if (child.contentEditable === 'false') {
+          if (separatesText(child)) close();
+          if (child.getAttribute('aria-hidden') !== 'true') replaced++;
+        } else if (!separatesText(child)) walk(child);
+        else {
+          close();
+          const before = lines.length;
+          walk(child);
+          close();
+          if (lines.length === before + 1 && heightOf(child) > 0) heights.push(heightOf(child));
+        }
+      }
+    };
+    walk(root);
+    close();
+    const lineHeight = heights.sort((a, b) => a - b)[Math.floor(heights.length / 2)] || 0;
+    // A block of less than half a line is spacing, not a line left out.
+    const hidden = lineHeight ? gaps.map(gap => ({ at: gap.at, count: Math.round(gap.height / lineHeight) }))
+      .filter(gap => gap.count) : [];
+    // Blocks that cannot be measured may stand for lines: the editor is not displayed.
+    const unmeasured = !lineHeight && gaps.length > 0 && lines.length > 0;
+    const replacedText = replaced ? { replaced } : {};
+    if (!hidden.length && !unmeasured) return { lines, ...(replaced ? { estimated: true, ...replacedText } : {}) };
+    if (unmeasured) return { lines, partial: true, estimated: true, ...replacedText };
+    const runs = [];
+    let number = 1, next = 0;
+    lines.forEach((_, i) => {
+      const before = number;
+      while (next < hidden.length && hidden[next].at <= i) number += hidden[next++].count;
+      if (!runs.length || number !== before) runs.push([number, 0]);
+      runs.at(-1)[1]++;
+      number++;
+    });
+    const below = hidden.slice(next).reduce((sum, gap) => sum + gap.count, 0);
+    return { lines, partial: true, above: lines.length ? runs[0][0] - 1 : 0, below, runs,
+      ...(styleOf(root)?.whiteSpace !== 'pre' || replaced ? { estimated: true } : {}), ...replacedText };
+  }
+
   // ── Markdown export (in-house, DOM walker) ──
-  function getMarkdown(selector) {
+  function getMarkdown(selector, asLines = false) {
     const root = selector ? resolveElement(selector) : document.body;
     if (!root) return notFound();
     // A field reads as its exact value, line breaks included, so a value query clipped can be read in full (#629).
     if (['INPUT', 'TEXTAREA'].includes(root.tagName)) {
       const value = isSensitiveField(root) ? '' : String(root.value ?? '');
       return { markdown: value.slice(0, 80000), length: value.length, ...(value.length > 80000 && { truncated: true }) };
+    }
+    // Asked for an editor's lines (#777): those of the editor root is, is in or holds. editor says
+    // how many, and what of the file the page does not hold. A root that is no such editor reads
+    // as Markdown, without editor.
+    const host = asLines && selector ? editorFor(root) : null;
+    const read = host ? editorLines(host) : null;
+    if (read) {
+      const { lines, ...coverage } = read;
+      const value = lines.join('\n');
+      return { markdown: value.slice(0, 80000), length: value.length, ...(value.length > 80000 && { truncated: true }),
+        editor: { lines: lines.length, ...coverage } };
     }
     // An element's own text nodes are left out when its text is sensitive.
     function walkChildren(el) {
@@ -5961,7 +6336,7 @@
       if (clickTarget !== el) {
         return ambiguousTarget(`The selector's first match is not the ${role}, which is not rendered; nothing was dispatched`,
           'Act on one element: pass its ref from state.candidates or a new browser_snapshot, or a more specific selector.',
-          { selector, matches: targetMatches(selector).length, candidates: [clickTarget, el].map(targetSummary) });
+          { selector, matches: targetMatches(selector).length, candidates: ambiguousCandidates([clickTarget, el]) });
       }
       return checkAriaControl(el, role, !!checked);
     }
@@ -6330,6 +6705,8 @@
     // As for a user's key, the field has focus, and an editor a caret: where it was if inside
     // the target, else at the target's end.
     if (field && isEditableRegion(field)) {
+      const refused = selectAllKey(opts.key, mods) && refuseEditorReplacement(field);
+      if (refused) return refused;
       const at = isEditableRegion(target) ? target : field;
       if ((docOf(at).defaultView || window).getSelection && !selectionInside(at)) placeEditableCaret(at);
     } else if (field && activeElement() !== field) {
@@ -6386,6 +6763,7 @@
     const r = el.getBoundingClientRect();
     const init = { bubbles: true, cancelable: true, composed: true, view: el.ownerDocument?.defaultView || window,
       clientX: r.x + r.width/2, clientY: r.y + r.height/2, button: 0, ...modifierFlags(modifiers) };
+    lastActedElement = el;
     watchPopups(el);
     for (const type of ['mousedown', 'mouseup', 'click', 'mousedown', 'mouseup', 'click']) {
       el.dispatchEvent(new MouseEvent(type, init));
@@ -6675,8 +7053,7 @@
         `${actionable.length} fields match the label or placeholder; nothing was written`,
         'Fill one of them with browser_type and its ref from state.candidates, or key it with a CSS ' +
           'selector or name that matches one field. first: true fills the first match.',
-        { field: key, matches: actionable.length,
-          candidates: actionable.slice(0, AMBIGUOUS_CANDIDATE_LIMIT).map(targetSummary) });
+        { field: key, matches: actionable.length, candidates: ambiguousCandidates(actionable) });
       throw new ActionError(result.error, result);
     }
     return matches[0] || null;
@@ -6770,6 +7147,8 @@
     const to = resolveTarget(toSel, null, { first, pointer: true });
     if (!from) return notFound('from element not found');
     if (!to) return notFound('to element not found');
+    // The delta after a drag lists what was dragged, as a click's lists what was clicked (#774).
+    lastActedElement = from;
     const [fx, fy] = dragPoint(from, fromOffset);
     const [tx, ty] = dragPoint(to, toOffset);
     // With an offset the result names the press and release points in the viewport. They also tell

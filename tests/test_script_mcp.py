@@ -205,6 +205,27 @@ class ScriptMcpTests(unittest.TestCase):
                 with self.subTest(f"{name}({args})"):
                     self.assert_sheet_call_is_real(name, args)
 
+    def test_signature_sheet_says_which_actions_return_no_snapshot(self):
+        # #774: the sheet gave every action r['snapshot']. A script that read it after a scroll,
+        # fill_form or back got a KeyError, and after a double_click or drag it slept and read the page.
+        from kitsune import script_worker
+        from kitsune.server import browser_run_python
+
+        sheet = " ".join(browser_run_python.__doc__.split())
+        actions = sheet[sheet.index("Actions -> dict"):sheet.index("wait_for(")]
+        self.assertEqual(actions.count(" No snapshot: "), 1, actions)
+        listed, plain = (re.findall(r"\b(double_click|hover|[a-z_]+(?=\())", part)
+                         for part in actions.split(" No snapshot: "))
+        routes = {"click": "/api/click", "double_click": "/api/double-click", "hover": "/api/hover",
+                  "drag": "/api/drag", "fill": "/api/fill", "type": "/api/type", "check": "/api/check",
+                  "select_option": "/api/select-option", "press": "/api/keypress", "navigate": "/api/navigate",
+                  "fill_form": "/api/form-fill", "scroll": "/api/scroll", "back": "/api/back",
+                  "close": "/api/close-tab", "handle_dialogs": "/api/handle-dialog"}
+        self.assertEqual(sorted(listed + plain), sorted(routes), "every action of the sheet is in one group")
+        self.assertEqual({name for name in listed if routes[name] not in script_worker.SNAPSHOT_ACTION_ROUTES}, set())
+        self.assertEqual({name for name in plain if routes[name] in script_worker.SNAPSHOT_ACTION_ROUTES}, set())
+        self.assertEqual(set(plain), {"fill_form", "scroll", "back", "close", "handle_dialogs"})
+
     def assert_sheet_call_is_real(self, name, args):
         """name(args) as the sheet writes it: a parameter name is the method's, a keyword's value and a
         positional literal for a parameter with a default are that default. A literal for a required

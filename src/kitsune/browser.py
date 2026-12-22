@@ -40,8 +40,8 @@ _REF = re.compile(r"e\d+")
 _TARGET_FORMS = "a CSS selector, a text= or role= selector, or a snapshot ref such as e12"
 # What drag's TypeError adds: an agent passed {"x": 400, "y": 150} points (#722), which offsets express (#721).
 _DRAG_TARGET_NOTE = ("; drag takes elements, not coordinates. For points on an element, pass offsets in pixels "
-                     "from its top-left corner: tab.drag('canvas', 'canvas', from_offset=(100, 100), "
-                     "to_offset=(300, 300))")
+                     "from its top-left corner, not viewport coordinates: "
+                     "tab.drag('canvas', 'canvas', from_offset=(100, 100), to_offset=(300, 300))")
 # tab.query rows without a limit, and the content script's ceiling (QUERY_LIMIT).
 _QUERY_DEFAULT_LIMIT = 50
 _QUERY_MAX_LIMIT = 500
@@ -49,6 +49,32 @@ _QUERY_MAX_LIMIT = 500
 # that holds what they want. The built-in fields are the content script's QUERY_BUILTIN_FIELDS.
 _QUERY_PROPERTY_FIELDS = {"innertext": "text", "textcontent": "text", "classname": "class"}
 _QUERY_BUILTIN_FIELDS = "text, html, href, value, src, alt, id, name, bounds, attrs"
+# #780: scripts read a query row's bounds as the dict tab.bounds(target) returns.
+_QUERY_BOUNDS_SHAPE = ("a query row's bounds is [x, y, width, height]: x, y, width, height = row['bounds']. "
+                       "tab.bounds(target) returns the dict")
+
+
+class _QueryBounds(list):
+    """A query row's bounds, [x, y, width, height]: a list that says so when it is read as a dict (#780)."""
+
+    def __getitem__(self, key):
+        if isinstance(key, str):
+            raise TypeError(_QUERY_BOUNDS_SHAPE)
+        return super().__getitem__(key)
+
+    def __getattr__(self, name):
+        raise AttributeError(f"'list' object has no attribute {name!r}: {_QUERY_BOUNDS_SHAPE}")
+
+
+class _PageInfo(dict):
+    """tab.info()'s dict: a key it lacks says what it has, and where a tab's id is (#780)."""
+
+    def __missing__(self, key):
+        where = "; the tab's id is tab.id" if key in ("id", "tabId", "tab_id") else ""
+        # Only keys that read as names: the page can add keys of its own to the reply, and what it
+        # chose to call them does not belong in an error Kitsune words.
+        has = ", ".join(sorted(name for name in self if isinstance(name, str) and name.isidentifier()))
+        raise KeyError(f"tab.info() has no {key!r}{where}. It describes the page: {has}")
 
 
 def _target(target, name: str = "target", note: str = "") -> str:
@@ -116,6 +142,15 @@ def _cut(result: dict, what: str, instead: str = "read a part of the page with a
     if result.get("truncated"):
         warnings.warn(f"{what} was cut at the bridge's size cap; {instead}", stacklevel=3)
     return result
+
+
+def _editor_coverage(read: dict) -> str:
+    """What an editor's read says of a file it holds only part of (#777)."""
+    held = f"the editor holds {read['lines']} lines of its file in the page and has not mounted "
+    if not read.get("runs"):  # it could not be measured
+        return held + "the rest"
+    first, count = read["runs"][-1]
+    return held + f"about {first + count - 1 + read.get('below', 0) - read['lines']} others"
 
 
 def _rendering_warning(result: dict) -> str | None:
@@ -681,8 +716,9 @@ class Tab:
     # -- Reading ---------------------------------------------------
 
     def info(self) -> dict:
-        """url, title, readyState, lang, sizes, scroll position, element counts and recent dialogs."""
-        return self._request("/api/page-info")
+        """url, title, readyState, lang, sizes, scroll position, element counts and recent dialogs.
+        The tab's id is tab.id, not a key of this dict."""
+        return _PageInfo(self._request("/api/page-info"))
 
     def text(self) -> str:
         """The page's visible text; "" for an HTTP error the browser shows without a document.
@@ -730,6 +766,8 @@ class Tab:
 
     def find(self, query: str) -> list[dict]:
         """Elements matching a description such as "login button", best first, each with a ref.
+        A field is found by its label or the caption beside it, which its result has as label;
+        nested matches are listed once, as the control or the innermost element.
 
         A matching CSS selector may use the existing CSS fast path; otherwise query words are
         ranked as a description. This is not direct MCP browser_find's snapshot text/regex search:
@@ -744,7 +782,9 @@ class Tab:
         Current document only: no shadow/frame traversal, snapshot refs or Playwright forms
         such as :has-text or text=. 50 rows unless limit is given, at most 500; text is clipped to
         400 characters and value to 100,000 (the direct MCP tool's 400), a cut value ending with …
-        and its row having valueClipped. Other field names are read as attributes. A warning
+        and its row having valueClipped. bounds is [x, y, width, height] (tab.bounds(target) returns
+        a dict). Other field names are read as attributes; a row has no ref (tab.snapshot(target)
+        and tab.find(text) list refs). A warning
         reports more matches than the default limit or 500 rows, clipped fields, and a field
         no row has (the html field is the inner markup; tab.html(target) is the outerHTML;
         innerText and textContent are text, className is class).
@@ -759,6 +799,13 @@ class Tab:
         result = self._read("/api/query", body)
         if not result["items"] and result.get("hint"):
             warnings.warn(f"Query matched no elements: {result['hint']}", stacklevel=2)
+        if read := result.get("editor"):
+            # #777: an editor's lines read as rows. The text field took their indentation, or the
+            # editor has not mounted all of its file; the reply says which.
+            lost = [*(["the text field trimmed their indentation"] if read.get("trimmed") else []),
+                    *([_editor_coverage(read)] if read.get("partial") else [])]
+            warnings.warn(f"These rows are lines of an editor: {', and '.join(lost)}. tab.editor(target) reads its "
+                          "lines as they are, with the number of each in the file", stacklevel=2)
         # #633: an explicit limit below the ceiling chose its rows; the advice is noise there.
         if result.get("truncated") and (limit is None or result.get("count", 0) >= _QUERY_MAX_LIMIT):
             warnings.warn("Query results were truncated; narrow the selector or increase limit",
@@ -772,12 +819,18 @@ class Tab:
             markup = [name for name in unknown if name.lower() in ("outerhtml", "innerhtml")]
             uses = [f"{_QUERY_PROPERTY_FIELDS[name.lower()]} for {name}" for name in unknown
                     if name.lower() in _QUERY_PROPERTY_FIELDS]
+            refs = [name for name in unknown if name.lower() == "ref"]  # #780
             advice = (["use " + ", ".join(uses)] if uses else []) + (
-                ["use html for the inner markup or tab.html(target) for one element's outerHTML"] if markup else [])
-            if len(markup) + len(uses) < len(unknown):
+                ["use html for the inner markup or tab.html(target) for one element's outerHTML"] if markup else []) + (
+                ["a query row has no ref: tab.snapshot(target) and tab.find(text) list refs, and actions take the "
+                 "CSS selector too"] if refs else [])
+            if len(markup) + len(uses) + len(refs) < len(unknown):
                 advice.append(f"the fields are {_QUERY_BUILTIN_FIELDS}, and any other name is read as an attribute")
             warnings.warn(f"Query fields {', '.join(unknown)}: no such field or attribute on any row; "
                           + "; ".join(advice), stacklevel=2)
+        for item in result["items"]:
+            if isinstance(item, dict) and isinstance(item.get("bounds"), list):
+                item["bounds"] = _QueryBounds(item["bounds"])
         return result["items"]
 
     def html(self, target: str) -> str:
@@ -785,8 +838,50 @@ class Tab:
         return _cut(self._read("/api/html", _action_target(target)), "HTML")["html"]
 
     def markdown(self, target: str | None = None) -> str:
-        """The page, or target's subtree, as Markdown; an input or textarea target reads as its exact value."""
+        """The page, or target's subtree, as Markdown; an input or textarea target reads as its exact value.
+        Markdown collapses spaces: for a code editor's indentation and blank lines, see editor."""
         return _cut(self._read("/api/markdown", _scope(target)), "Markdown")["markdown"]
+
+    def editor(self, target: str) -> dict:
+        """A code editor's text as the lines the page holds, each as it is: indentation and blank lines kept.
+
+        target is an editable element with preformatted text, such as CodeMirror's .cm-content, a
+        part of one, or an element that holds one (.cm-editor). Returns {"lines": [...],
+        "numbers": [...], "partial": bool, "above": int, "below": int, "estimated": bool}.
+
+        numbers[i] is the number of lines[i] in the file, from 1. An editor of a long file mounts
+        only the lines in view, and often the line with the cursor as well: partial is then True,
+        numbers has a jump where lines are left out, and above and below count the lines before
+        the first and after the last. The numbers come from the height of the space the editor
+        leaves for the lines it has not mounted.
+
+        estimated is True when the numbers may be wrong: the editor wraps long lines; it shows
+        something in place of text, as a folded block or the middle of a very long line (the
+        result then has replaced, their count: unfold before reading); or it is not displayed
+        (numbers is then None). Do not take an estimated read for the whole file.
+
+        A read cut at 80,000 UTF-16 code units adds truncated=True: the last line may be cut
+        and the line numbers still cover all mounted lines. Discard this read. Even gap-free
+        coverage across scrolls is not a snapshot: the document can change between reads.
+        tab.query(".cm-line", ["text"]) trims each line, and the page's Markdown collapses spaces.
+        Raises ValueError for a target that is no such editor and holds none.
+        """
+        result = _cut(self._read("/api/markdown", {**_action_target(target), "lines": True}), "Editor text")
+        read = result.get("editor")
+        if not read:
+            raise ValueError(f"{target!r} is no editor with preformatted text (such as CodeMirror's .cm-content) and "
+                             "holds none, or its text is masked; read it with tab.markdown(target) or "
+                             "tab.snapshot(target, text=True)")
+        count = read["lines"]
+        if runs := read.get("runs"):
+            numbers = [first + i for first, length in runs for i in range(length)]
+        else:  # every line is in the page, or the editor could not be measured
+            numbers = None if read.get("partial") else list(range(1, count + 1))
+        return {"lines": result["markdown"].split("\n") if count else [], "numbers": numbers,
+                "partial": read.get("partial", False), "above": read.get("above", 0), "below": read.get("below", 0),
+                "estimated": read.get("estimated", False),
+                **({"replaced": read["replaced"]} if read.get("replaced") else {}),
+                **({"truncated": True} if result.get("truncated") else {})}
 
     def links(self, *, internal_only: bool = False) -> list[dict]:
         return self._request("/api/links", {"internalOnly": internal_only})["links"]
@@ -984,11 +1079,33 @@ class Tab:
 
     def click(self, target: str, *, button: str | None = None, modifiers: list[str] | None = None,
               wait: bool = False, timeout: int = 10000, expect: dict | None = None, first: bool = False,
-              confirm: str | None = None, hold_ms: int = 0) -> dict:
-        """Click an element with synthetic events; tabs the click opens come back in opened_tabs,
-        and a menu, listbox or dialog it opens in opened_popup. hold_ms (0-10000) keeps the button
-        pressed that long, for long-press controls. A click, like any action, that leaves the page
-        looking like it is still rendering has rendering in its result and warns as navigate does."""
+              confirm: str | None = None, hold_ms: int = 0, **unsupported) -> dict:
+        """Click the element's center with synthetic events, e.g. tab.click('#board', button='right').
+        No position=, element offsets or viewport coordinates, even for right-click. For a drag
+        between points on a canvas or SVG, see tab.drag's from_offset and to_offset.
+
+        Tabs the click opens come back in opened_tabs, and a menu, listbox or dialog it opens in
+        opened_popup. hold_ms (0-10000) keeps the button pressed that long, for long-press controls.
+        A click, like any action, that leaves the page looking like it is still rendering has
+        rendering in its result and warns as navigate does.
+
+        The click returns once the page has reacted (at least 0.4 s in a visible tab and 1.1 s in a
+        hidden one, at most 1.5 s, or 4 s while requests it started are pending), with what changed in
+        the result's snapshot: no sleep is needed to read that. A click that loads another page also
+        waits for it, up to 10 s, and returns that page's snapshot with navigated. For what comes
+        later, wait for it: tab.wait_for(text=..., timeout=10000).
+
+        In a browser_run_python script a failed click, like any failed action, stops the script even
+        if it catches. Where the target may be missing (a last page's Next link), check it first with
+        a wait, which a script can catch: try: tab.wait_for(target=..., timeout=500), then
+        except KitsuneError: to go on without it. For a text= or role= target the wait also raises
+        when several match; for CSS it checks the first match only."""
+        if "position" in unsupported:
+            raise TypeError("tab.click does not support position= (element offsets or viewport coordinates). "
+                            "It clicks only the element's center, including tab.click(target, button='right'). "
+                            "Nothing was clicked.")
+        if unsupported:
+            raise TypeError(f"Tab.click() got an unexpected keyword argument {next(iter(unsupported))!r}")
         body = _action_target(target)
         if button is not None:
             body["button"] = button
@@ -1001,6 +1118,8 @@ class Tab:
 
     def double_click(self, target: str, *, wait: bool = False, timeout: int = 10000, expect: dict | None = None,
                      first: bool = False, confirm: str | None = None) -> dict:
+        """Double-click an element with synthetic events. As after a click, the result's snapshot holds
+        what the page changed once it reacted (an editor a row opens), so no sleep is needed for it."""
         return self._action("/api/double-click", _action_target(target), wait=wait, timeout=timeout,
                             expect=expect, first=first, confirm=confirm)
 
@@ -1080,7 +1199,9 @@ class Tab:
     def scroll(self, direction: str = "down", amount: int = 500, *, target: str | None = None,
                expect: dict | None = None, first: bool = False, confirm: str | None = None) -> dict:
         """Scroll target, else the window: up, down, left or right by amount pixels, or to top or bottom.
-        scrolled_by is how far it moved."""
+        scrolled_by is how far it moved. Unlike click, the result has no snapshot and the scroll does
+        not wait for the page, so scrolling again and again stays quick: read what it brought into
+        view (a list that loads more) with tab.wait_for(...) or a snapshot."""
         return self._action("/api/scroll", {"direction": direction, "amount": amount, **_scope(target)},
                             expect=expect, first=first, confirm=confirm)
 
@@ -1108,11 +1229,10 @@ class Tab:
              expect: dict | None = None, first: bool = False, confirm: str | None = None) -> dict:
         """Drag source onto destination with HTML5 drag events, else pointer events (via says which).
 
-        The press is at source's center, or at from_offset, (dx, dy) pixels from source's top-left
-        corner (as Playwright's source_position); the release at destination's center, or at
-        to_offset from its top-left corner. With offsets, source and destination may be one
-        element: tab.drag('canvas', 'canvas', from_offset=(100, 100), to_offset=(300, 300)) draws
-        from (100, 100) to (300, 300) on it. A page may capture the synthetic pointer
+        On one canvas or SVG: tab.drag('#board', '#board', from_offset=(100, 100), to_offset=(300, 300)).
+        Offsets are (dx, dy) in CSS pixels from each element's top-left corner, not viewport
+        coordinates or SVG units. Omit either to use that element's center. With offsets the result's
+        points are the press and release in viewport coordinates. A page may capture the synthetic pointer
         (setPointerCapture); its pointer events then go to the capturing element.
         """
         # The extension reads refs given as from/to, as the core browser_drag sends them.
@@ -1206,7 +1326,13 @@ class Tab:
         script stops even if it catches, as after a failed write.
         """
         conditions = (target, text, text_gone, url, title, js)
-        if sum(condition is not None for condition in conditions) + bool(network_idle) + bool(content) != 1:
+        given = sum(condition is not None for condition in conditions) + bool(network_idle) + bool(content)
+        if not given:
+            # #780: tab.wait_for(timeout=10000) was written for a pause.
+            raise ValueError("wait_for needs a condition: pass one of target, text, text_gone, url, title, js, "
+                             "network_idle, content, as in tab.wait_for(text='Saved', timeout=10000). "
+                             "To pause without one, time.sleep(seconds)")
+        if given != 1:
             raise ValueError("Pass exactly one of target, text, text_gone, url, title, js, network_idle, content")
         if timeout <= 0:
             raise ValueError("timeout must be positive")

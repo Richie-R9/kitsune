@@ -1,6 +1,7 @@
 """Python scripting over an actual stdio MCP client and the isolated Zen/Firefox fixture."""
 import asyncio
 import base64
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler
 import json
 import re
@@ -9,8 +10,12 @@ import time
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.shared.exceptions import McpError
+import mcp.types as mcp_types
 
+from kitsune import script_runner
 import real_browser_harness as harness
+from test_script_runner import docs_block
 from test_real_browser_python_api import _Site
 
 # #570: the visible text and the snapshot of this page are each over the 16 KB output limit. The
@@ -47,8 +52,37 @@ PAGES = {
     # #615: wap-096's delete button.
     "/confirm": ("Jobs", """<button onclick="if (confirm('Delete this job offer?')) document.title = 'Deleted'">"""
                  "Delete</button>"),
+    # #775: a draft whose Save is a request the server takes 2.5 s to answer, and a Delete after it.
+    "/draft": ("Draft", """<button onclick="fetch('/save', {method: 'POST'}).then(() => { document.title = 'Saved'; })">Save</button>
+<button onclick="fetch('/delete', {method: 'POST'}).then(() => { document.title = 'Deleted'; })">Delete</button>"""),
+    # #783: a button the page removes without loading another document.
+    "/remove": ("Remove", """<button id=gone>Gone</button> <button onclick="document.getElementById('gone').remove()">"""
+                "Remove</button>"),
+    # #778: a sidebar the page renders again without loading another document, as an SPA does.
+    "/spa": ("Channels", """<nav aria-label="Channels" id=side><ul>
+<li><button onclick="document.title = 'Inbox opened'">Inbox</button></li><li><button>Drafts</button></li></ul></nav>
+<main><h1>Inbox</h1><script>
+const side = document.getElementById('side'), drafts = () => side.querySelectorAll('li')[1];
+const again = () => { side.innerHTML = side.innerHTML; };
+</script>
+<button onclick="again()">Render again</button>
+<button onclick="side.replaceWith(side.cloneNode(true))">Replace it</button>
+<button onclick="drafts().after(drafts().cloneNode(true)); again()">Add a folder</button>
+<button onclick="drafts().remove(); again()">Remove a folder</button>
+<button onclick="drafts().remove(); again(); document.querySelector('section').innerHTML = '<button>Drafts</button>'">Move a folder</button>
+<button onclick="side.setAttribute('aria-label', 'Direct messages'); again()">Switch</button>
+<section></section></main>"""),
+    # #776: a list of three pages, the last without a Next link, and a page with two of them.
+    # #782: a listing of 60 pages, and one whose second page answers after a short deadline.
+    "/listing": ("Listing", " ".join(f'<a class=listing href="/item{n}">Item {n}</a>' for n in range(60))),
+    "/listing3": ("Listing", " ".join(f'<a class=listing href="{path}">Next</a>' for path in ("/item0", "/slow", "/item2"))),
+    "/rows1": ("Rows 1", '<ul><li>Row 1</li><li>Row 2</li></ul><a href="/rows2">Next</a>'),
+    "/rows2": ("Rows 2", '<ul><li>Row 3</li><li>Row 4</li></ul><a href="/rows1">Previous</a> <a href="/rows3">Next</a>'),
+    "/rows3": ("Rows 3", '<ul><li>Row 5</li></ul><a href="/rows2">Previous</a>'),
+    "/rows-twice": ("Rows twice", '<a href="/rows2">Next</a> <ul><li>Row 1</li></ul> <a href="/rows3">Next</a>'),
 }
 FLIPS = []  # /flip renames its field on every load
+WRITES = []  # the POSTs /draft's buttons sent, as they are answered (#775)
 
 
 class _NavSite(BaseHTTPRequestHandler):
@@ -59,12 +93,21 @@ class _NavSite(BaseHTTPRequestHandler):
         if self.path == "/slow":  # #618: answers after a short script's deadline
             time.sleep(4)
         title, body = PAGES.get(self.path, (self.path.strip("/").capitalize(), "<p>Arrived</p>"))
+        if self.path.startswith("/item"):  # #782: a page of /listing says which it is
+            body = f"<p>Item {self.path[5:]}</p>"
         data = f"<!doctype html><title>{title}</title>{body}".encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def do_POST(self):
+        if self.path == "/save":  # #775: longer than the client waits
+            time.sleep(2.5)
+        WRITES.append(self.path)
+        self.send_response(204)
+        self.end_headers()
 
     def log_message(self, *args):
         pass
@@ -139,6 +182,12 @@ class RealBrowserScriptTests(harness.RealBrowserTestCase):
             self.assertEqual(image.mimeType, "image/png" if data.startswith(b"\x89PNG") else "image/jpeg")
             self.assertTrue(data.startswith((b"\x89PNG", b"\xff\xd8\xff")))
             self.assertLessEqual(len(image.data), 950000, "the preview browser_take_screenshot returns")
+            # #802: explicitly returning the same preview again still delivers an image.
+            repeat = await session.call_tool("browser_run_python", {
+                "code": f"result = browser.tab({opened}).screenshot(preview=True)"})
+            self.assertFalse(repeat.isError, repeat)
+            self.assertEqual(repeat.content[0].type, "image")
+            self.assertEqual(repeat.content[0].data, image.data)
             closed = await session.call_tool("browser_run_python", {"code": (
                 f"browser.tab({opened}).close()\n"
                 'result = [t["id"] for t in browser.tabs()]')})
@@ -397,6 +446,41 @@ class RealBrowserScriptTests(harness.RealBrowserTestCase):
             self.assertLess(len(json.dumps(payload["operations"])), 500)
         self.run_scenario(run)
 
+    def test_a_loop_in_bounded_batches_reads_more_pages_than_one_script_may_and_a_deadline_keeps_its_result(self):
+        # #782: the loop of docs/python-api.md, "Bounded batches", run as it is written there. 60
+        # pages at two calls each are more than one script's 100 calls: the first script stops
+        # itself at 49, and the second returns to the listing and goes on from there.
+        def batch(listing, start):
+            loop = docs_block("**Bounded batches:**")
+            return loop.replace("https://example.com/listings", self.nav.origin + listing).replace("start = 0", f"start = {start}")
+
+        async def run(session, tab_id):
+            async def script(code, timeout):
+                reply = await session.call_tool("browser_run_python", {
+                    "code": f"tab = browser.tab({tab_id})\n" + code, "timeout": timeout})
+                return reply.isError, json.loads(reply.content[0].text)
+
+            failed, first = await script(batch("/listing", 0), 120)
+            self.assertFalse(failed, first)
+            self.assertEqual((first["result"]["next"], first["result"]["of"]), (49, 60))
+            self.assertEqual(first["result"]["rows"], [f"Item {n}" for n in range(49)])
+            self.assertEqual(first["operations"]["count"], 100)
+            # The tab is on the last page the first script read, which lists nothing.
+            failed, second = await script(batch("/listing", first["result"]["next"]), 120)
+            self.assertFalse(failed, second)
+            self.assertEqual(second["result"], {"next": 60, "of": 60, "rows": [f"Item {n}" for n in range(49, 60)]})
+
+            # A deadline that comes anyway, during a slow page: the script ends as a timeout with the
+            # result it had set, so the page it read is not lost and "next" says where to go on.
+            slow = batch("/listing3", 0).replace("browser.seconds_left < 5", "browser.seconds_left < 1")
+            failed, cut = await script(slow, 3)
+            self.assertTrue(failed, cut)
+            self.assertEqual(cut["code"], "script_timeout", cut)
+            self.assertEqual(cut["result"], {"next": 1, "of": 3, "rows": ["Item 0"]})
+            self.assertEqual([entry["status"] for entry in cut["operations"]], ["ok", "ok", "ok", "ok", "unknown"])
+            self.assertIn("print or set result as you go", cut["hint"])
+        asyncio.run(asyncio.wait_for(self.scenario(run), 240))  # 110 navigations: over run_scenario's minute when loaded
+
     def test_a_dismissed_confirm_is_reported_and_accepted_from_a_script(self):
         async def run(session, tab_id):
             async def python(code):
@@ -432,6 +516,43 @@ class RealBrowserScriptTests(harness.RealBrowserTestCase):
             self.assertEqual([entry["status"] for entry in payload["operations"]], ["ok", "ok", "unknown"])
             self.assertNotIn("failed_operation", payload)
             self.assertIn("Nothing was written", payload["hint"])
+        self.run_scenario(run)
+
+    def test_a_client_that_times_out_during_a_write_stops_the_script_and_the_next_reply_says_what_was_sent(self):
+        # #775: Pi gave up after 60 s on a script that had 120 s, with a click in flight.
+        async def run(session, tab_id):
+            async def script(code, **kwargs):
+                reply = await session.call_tool("browser_run_python", {
+                    "code": f"tab = browser.tab({tab_id})\n" + code, "timeout": 60}, **kwargs)
+                return json.loads(reply.content[0].text)
+
+            self.assertTrue((await script(f"tab.navigate({self.nav.origin + '/draft'!r})"))["ok"])
+            WRITES.clear()
+            with self.assertRaises(McpError) as timed_out:
+                await script("print('saving')\ntab.click('text=Save')\ntab.click('text=Delete')\nprint('done')",
+                             read_timeout_seconds=timedelta(seconds=1.5))
+            self.assertIn("Timed out", str(timed_out.exception))
+            # As a TypeScript client does when its request times out.
+            await session.send_notification(mcp_types.ClientNotification(mcp_types.CancelledNotification(
+                params=mcp_types.CancelledNotificationParams(requestId=session._request_id - 1, reason="Request timed out"))))
+            await asyncio.sleep(0.3)
+
+            # The agent's next script, while the write is still in flight: what the lost one had sent.
+            after = await script("result = browser.last_script['code']")
+            self.assertEqual(after.get("result"), "client_cancelled", after)
+            previous = after["previous_script"]
+            self.assertEqual(previous["operations"], [{"route": "/api/click", "status": "unknown", "tab_id": tab_id}])
+            self.assertEqual(previous["output"], "saving\n")
+            self.assertIn("The one marked unknown was in flight and may have taken effect.", previous["hint"])
+            self.assertIn("Do not replay that script: check the page", previous["hint"])
+
+            # Checking the page, as the hint says: the write in flight took effect, and the one
+            # after it was never sent. A replay of the script would have saved and deleted again.
+            checked = await script("tab.wait_for(title='Saved', timeout=10000)\nresult = tab.info()['title']")
+            self.assertEqual(checked.get("result"), "Saved", checked)
+            self.assertNotIn("previous_script", checked, "told once")
+            await asyncio.sleep(1)
+            self.assertEqual(WRITES, ["/save"])
         self.run_scenario(run)
 
     def test_approval_stop_keeps_the_draft_and_does_not_offer_script_replay(self):
@@ -500,6 +621,9 @@ class RealBrowserScriptTests(harness.RealBrowserTestCase):
         failed = result["failed_operation"]
         self.assertEqual((failed["code"], failed["state"]["reason"], failed["state"]["ref"]),
                          ("stale_ref", "other_document", old), failed)
+        # #783: the error names the script's snapshot as its hint does, not the direct tool.
+        self.assertEqual(failed["error"], "stale ref, call tab.snapshot() again")
+        self.assertNotIn("browser_", failed["hint"])
         self.assertEqual([entry["status"] for entry in result["operations"]], ["ok", "failed"])
         self.assertNotIn("remapped", json.dumps(result))
         if same_role is None:
@@ -533,6 +657,237 @@ class RealBrowserScriptTests(harness.RealBrowserTestCase):
                     ref, result = await self.click_next_then(session, tab_id, old)
                     self.assert_stale(result, ref, same_role)
                     self.assertEqual(self.title(tab_id), "Page B")
+        self.run_scenario(run)
+
+    def test_stale_ref_of_a_removed_element_names_the_scripts_snapshot(self):
+        async def run(session, tab_id):
+            # #783: the error of a ref whose element the page removed, in the same document.
+            read = await session.call_tool("browser_run_python", {
+                "code": f"tab = browser.tab({tab_id}); tab.navigate({self.nav.origin + '/remove'!r}); result = tab.snapshot()"})
+            refs = dict(re.findall(r'- button "(\w+)" \[ref=(e\d+)\]', json.loads(read.content[0].text)["result"]))
+            ran = await session.call_tool("browser_run_python", {
+                "code": f"tab = browser.tab({tab_id}); tab.click({refs['Remove']!r}); tab.click({refs['Gone']!r})"})
+            self.assertTrue(ran.isError, ran)
+            failed = json.loads(ran.content[0].text)["failed_operation"]
+            self.assertEqual((failed["code"], failed["retryable"], failed["state"]["reason"], failed["state"]["ref"]),
+                             ("stale_ref", True, "element_removed", refs["Gone"]), failed)
+            self.assertEqual(failed["error"], "stale ref, call tab.snapshot() again")
+            self.assertEqual(failed["hint"],
+                             "The element was removed from the page; take a new tab.snapshot() and use its refs.")
+        self.run_scenario(run)
+
+    # -- #778: a ref whose element the page rendered again --------------
+
+    REMOVED_HINT = "The element was removed from the page; take a new tab.snapshot() and use its refs."
+
+    async def rendered_again(self, session, tab_id, render, name):
+        """A script that reads /spa, then one that clicks its render button and the old ref of button name."""
+        read = await session.call_tool("browser_run_python", {
+            "code": f"tab = browser.tab({tab_id}); tab.navigate({self.nav.origin + '/spa'!r}); result = tab.snapshot()"})
+        snapshot = json.loads(read.content[0].text)["result"]
+        self.assertRegex(snapshot, r'- navigation "Channels" \[ref=e\d+\]\n(?:  .*\n)*? +- button "Inbox"')
+        refs = dict(re.findall(r'- button "([^"]+)" \[ref=(e\d+)\]', snapshot))
+        ran = await session.call_tool("browser_run_python", {
+            "code": f"tab = browser.tab({tab_id}); tab.click({refs[render]!r}); tab.click({refs[name]!r})"})
+        self.assertTrue(ran.isError, ran)
+        result = json.loads(ran.content[0].text)
+        failed = result["failed_operation"]
+        self.assertEqual((failed["code"], failed["state"]["reason"], failed["state"]["ref"]),
+                         ("stale_ref", "element_removed", refs[name]), failed)
+        self.assertEqual([entry["status"] for entry in result["operations"]], ["ok", "failed"])
+        self.assertNotIn("remapped", json.dumps(result))
+        return refs[name], failed
+
+    def test_a_removed_ref_names_the_one_element_the_page_lists_where_it_was(self):
+        async def run(session, tab_id):
+            old, failed = await self.rendered_again(session, tab_id, "Render again", "Inbox")
+            same = failed["state"]["same_element"]
+            self.assertEqual({**same, "ref": None}, {"ref": None, "role": "button", "name": "Inbox"})
+            self.assertRegex(same["ref"], r"^e\d+$")
+            self.assertNotEqual(same["ref"], old)
+            self.assertEqual(failed["hint"], f'{self.REMOVED_HINT} The page lists one button "Inbox" where it was: '
+                                             f'{same["ref"]}; retry with it if it is the element you meant.')
+            # Nothing was clicked for the old ref; the offered one is the new button's.
+            self.assertEqual(self.title(tab_id), "Channels")
+            clicked = await session.call_tool("browser_run_python", {
+                "code": f"tab = browser.tab({tab_id}); tab.click({same['ref']!r}); result = tab.info()['title']"})
+            self.assertEqual(json.loads(clicked.content[0].text).get("result"), "Inbox opened", clicked)
+            # The whole sidebar is another node with the same name: its buttons are where they were.
+            old, failed = await self.rendered_again(session, tab_id, "Replace it", "Drafts")
+            self.assertEqual(failed["state"]["same_element"]["name"], "Drafts", failed)
+            self.assertNotEqual(failed["state"]["same_element"]["ref"], old)
+        self.run_scenario(run)
+
+    def test_a_removed_ref_without_one_element_where_it_was_fails_as_before(self):
+        async def run(session, tab_id):
+            # Two with its name, none, the only one elsewhere on the page, and its place renamed.
+            for render in ("Add a folder", "Remove a folder", "Move a folder", "Switch"):
+                with self.subTest(render=render):
+                    _, failed = await self.rendered_again(session, tab_id, render, "Drafts")
+                    self.assertNotIn("same_element", failed["state"])
+                    self.assertEqual(failed["hint"], self.REMOVED_HINT)
+            listed = await session.call_tool("browser_run_python", {"code": f"result = browser.tab({tab_id}).snapshot()"})
+            self.assertIn('navigation "Direct messages"', json.loads(listed.content[0].text)["result"])
+            # The moved one is there, once: its place is what differs.
+            await self.rendered_again(session, tab_id, "Move a folder", "Drafts")
+            listed = await session.call_tool("browser_run_python", {"code": f"result = browser.tab({tab_id}).snapshot()"})
+            snapshot = json.loads(listed.content[0].text)["result"]
+            self.assertEqual(snapshot.count('button "Drafts"'), 1)
+            self.assertRegex(snapshot, r'- main "" \[ref=e\d+\]\n(?:  .*\n)*  - button "Drafts"')
+        self.run_scenario(run)
+
+    def test_a_removed_ref_is_named_to_a_direct_tool_and_a_users_tab_still_refuses_the_write(self):
+        foreign = self.open_tab(self.nav.origin + "/spa")
+
+        async def run(session, tab_id):
+            read = await session.call_tool("browser_run_python", {
+                "code": f"tab = browser.tab({tab_id}); tab.navigate({self.nav.origin + '/spa'!r}); result = tab.snapshot()"})
+            refs = dict(re.findall(r'- button "([^"]+)" \[ref=(e\d+)\]', json.loads(read.content[0].text)["result"]))
+
+            async def direct(target, element):
+                return await session.call_tool("browser_recover", {
+                    "action": "tool", "name": "browser_click", "arguments": {"target": target, "element": element}})
+            self.assertFalse((await direct(refs["Render again"], "Render again")).isError)
+            stale = await direct(refs["Inbox"], "Inbox")
+            self.assertTrue(stale.isError, stale)
+            failed = json.loads(stale.content[0].text)
+            self.assertEqual((failed["code"], failed["state"]["reason"]), ("stale_ref", "element_removed"), failed)
+            self.assertEqual(failed["error"], "stale ref, call browser_snapshot again")
+            same = failed["state"]["same_element"]["ref"]
+            self.assertEqual(failed["hint"], "The element was removed from the page; take a new browser_snapshot and use "
+                             f'its refs. The page lists one button "Inbox" where it was: {same}; retry with it if it is '
+                             "the element you meant.")
+            self.assertEqual(self.title(tab_id), "Channels")
+
+            # The user's tab: the agent reads it, the user renders the sidebar again, and the agent's
+            # write with the old ref is refused as any write there is, before a ref is looked at.
+            seen = await session.call_tool("browser_run_python", {"code": f"result = browser.tab({foreign}).snapshot()"})
+            theirs = dict(re.findall(r'- button "([^"]+)" \[ref=(e\d+)\]', json.loads(seen.content[0].text)["result"]))
+            self.assert_ok(self.call("/api/click", {"tabId": foreign, "ref": theirs["Render again"]}))
+            refused = await session.call_tool("browser_run_python", {
+                "code": f"browser.tab({foreign}).click({theirs['Inbox']!r})"})
+            failed = json.loads(refused.content[0].text)["failed_operation"]
+            self.assertEqual(failed["code"], "user_tab_read_only", failed)
+            self.assertNotIn("same_element", json.dumps(failed))
+            self.assertEqual(self.title(foreign), "Channels")
+            # A read of that tab with the old ref is told the new one, as a read of any tab is.
+            waited = await session.call_tool("browser_run_python", {
+                "code": f"try:\n    browser.tab({foreign}).wait_for(target={theirs['Inbox']!r}, timeout=500)\n"
+                        "except KitsuneError as error:\n    result = [error.code, error.result['state'].get('same_element', {}).get('name')]"})
+            self.assertEqual(json.loads(waited.content[0].text).get("result"), ["stale_ref", "Inbox"], waited)
+        self.run_scenario(run)
+
+    # -- #780: what a read returns, and what a query takes --------------
+
+    def test_a_mistaken_read_says_what_to_write_instead_and_that_works(self):
+        async def run(session, tab_id):
+            async def script(code):
+                ran = await session.call_tool("browser_run_python", {"code": f"tab = browser.tab({tab_id})\n" + code})
+                return json.loads(ran.content[0].text)
+
+            self.assertTrue((await script(f"tab.navigate({self.nav.origin + '/rows2'!r})"))["ok"])
+            # A wait without a condition, written for a pause.
+            failed = await script("tab.wait_for(timeout=10000)")
+            self.assertEqual(failed["code"], "script_error", failed)
+            self.assertIn("ValueError: wait_for needs a condition: pass one of target, text,", failed["output"])
+            self.assertIn("To pause without one, time.sleep(seconds)", failed["output"])
+            self.assertEqual(failed["operations"], [])
+            # The tab's id read from tab.info().
+            failed = await script("result = tab.info()['id']")
+            self.assertIn("tab.info() has no 'id'; the tab's id is tab.id. It describes the page: ", failed["output"])
+            self.assertIn("readyState, ", failed["output"])
+            # A query row's bounds read as tab.bounds(target)'s dict.
+            shape = "a query row's bounds is [x, y, width, height]: x, y, width, height = row['bounds']"
+            for read in ("['x']", ".get('x')"):
+                failed = await script(f"result = tab.query('a', ['bounds'])[0]['bounds']{read}")
+                self.assertEqual(failed["code"], "script_error", failed)
+                self.assertIn(shape, failed["output"])
+            # A ref asked of a query: the rows come without one, and the warning says where refs are.
+            asked = await script("result = tab.query('a', ['ref', 'text'])")
+            self.assertEqual(asked.get("result"), [{"tag": "a", "text": "Previous"}, {"tag": "a", "text": "Next"}], asked)
+            self.assertIn("Query fields ref: no such field or attribute on any row; a query row has no ref: "
+                          "tab.snapshot(target) and tab.find(text) list refs", asked["output"])
+            # An action's `>> nth=` chain passed to a query, which a script can catch.
+            caught = await script("try:\n    tab.query('a >> nth=1')\nexcept KitsuneError as error:\n"
+                                  "    result = [error.code, error.hint]")
+            self.assertEqual(caught["result"][0], "unsupported_selector", caught)
+            self.assertIn(">> chains", caught["result"][1])
+            self.assertTrue(caught["result"][1].endswith("For the nth match, index the rows: tab.query(css, limit=500)[n]."),
+                            caught)
+            # What each message says to write instead works.
+            fixed = await script(
+                "x, y, width, height = tab.query('a', ['bounds'])[0]['bounds']\n"
+                "box = tab.bounds('a')\n"
+                "ref = re.search(r'link \"Next\" \\[ref=(e\\d+)\\]', tab.snapshot(target='a >> nth=1')).group(1)\n"
+                "time.sleep(0.1)\n"
+                "result = [tab.id, [x, width] == [round(box['x']), round(box['width'])], "
+                "tab.query('a')[1]['text'], tab.find('Next')[0]['ref'] == ref, tab.info()['title']]")
+            self.assertEqual(fixed.get("result"), [tab_id, True, "Next", True, "Rows 2"], fixed)
+        self.run_scenario(run)
+
+    # -- #776: a target that may be missing --------------
+
+    def test_a_script_pages_to_the_last_page_with_a_wait_it_can_catch_and_a_missed_click_still_stops(self):
+        following = 'role=link[name="Next"]'
+
+        async def run(session, tab_id):
+            async def script(code):
+                ran = await session.call_tool("browser_run_python", {"code": f"tab = browser.tab({tab_id})\n" + code})
+                return ran.isError, json.loads(ran.content[0].text)
+
+            def url():
+                return self.call("/api/page-info", {"tabId": tab_id})["url"]
+
+            # The last page has no Next link: the wait raises, the loop ends and the rows are returned.
+            paged = (f"tab.navigate({self.nav.origin + '/rows1'!r})\nrows = []\n"
+                     "while True:\n"
+                     "    rows += [row['text'] for row in tab.query('li', ['text'])]\n"
+                     f"    try:\n        tab.wait_for(target={following!r}, timeout=500)\n"
+                     "    except KitsuneError as error:\n        ended = type(error).__name__\n        break\n"
+                     f"    tab.click({following!r})\n"
+                     "result = [rows, ended]")
+            failed, result = await script(paged)
+            self.assertFalse(failed, result)
+            self.assertEqual(result["result"], [[f"Row {n}" for n in range(1, 6)], "TimedOut"])
+            routes = [(entry["route"], entry["status"]) for entry in result["operations"]]
+            self.assertEqual(routes.count(("/api/click", "ok")), 2)
+            self.assertEqual(routes[-1], ("/api/wait-for-element", "failed"))
+            self.assertEqual(url(), self.nav.origin + "/rows3")
+
+            # Without the wait the click stops the script though it is caught, and says what to do.
+            failed, stopped = await script(f"print('Row 5')\ntry:\n    tab.click({following!r})\n"
+                                           "except Exception:\n    print('must not run')")
+            self.assertTrue(failed, stopped)
+            self.assertEqual((stopped["code"], stopped["failed_operation"]["code"]),
+                             ("script_operation_failed", "not_found"), stopped)
+            self.assertEqual(stopped["output"], "Row 5\n")
+            self.assertEqual(stopped["hint"], script_runner.TARGET_MISS_HINT)
+
+            # Two Next links to two pages: the wait raises ambiguous_target with both, and nothing is clicked.
+            failed, result = await script(
+                f"tab.navigate({self.nav.origin + '/rows-twice'!r})\n"
+                f"try:\n    tab.wait_for(target={following!r}, timeout=500)\n"
+                "except KitsuneError as error:\n"
+                "    result = [error.code, [c['name'] for c in error.result['state']['candidates']]]")
+            self.assertFalse(failed, result)
+            self.assertEqual(result["result"], ["ambiguous_target", ["Next", "Next"]])
+            # A CSS wait checks the first match only, as its help says: query counts them.
+            failed, result = await script("result = [tab.wait_for(target='a', timeout=500)['found'], len(tab.query('a'))]")
+            self.assertEqual(result.get("result"), [True, 2], result)
+            failed, stopped = await script(f"try:\n    tab.click({following!r})\nexcept Exception:\n    print('must not run')")
+            self.assertTrue(failed, stopped)
+            self.assertEqual(stopped["failed_operation"]["code"], "ambiguous_target", stopped)
+            self.assertEqual(stopped["output"], "")
+            self.assertEqual(stopped["hint"], script_runner.TARGET_MISS_HINT)
+            self.assertEqual(url(), self.nav.origin + "/rows-twice")
+            # The script picks one of the wait's candidates by its ref.
+            failed, result = await script(
+                f"try:\n    tab.wait_for(target={following!r}, timeout=500)\n"
+                "except KitsuneError as error:\n"
+                "    tab.click(error.result['state']['candidates'][1]['ref'])\n"
+                "result = tab.info()['url']")
+            self.assertFalse(failed, result)
+            self.assertEqual(result["result"], self.nav.origin + "/rows3")
         self.run_scenario(run)
 
     # -- #616: a stale field ref after returning to the same URL --------------
@@ -656,6 +1011,8 @@ class RealBrowserScriptTests(harness.RealBrowserTestCase):
             self.assertTrue(stale.isError, stale)
             failed = json.loads(stale.content[0].text)
             self.assertEqual((failed["code"], failed["state"]["reason"]), ("stale_ref", "other_document"), failed)
+            # #783: only a script's error is reworded; the direct tool keeps the extension's.
+            self.assertEqual(failed["error"], "stale ref, call browser_snapshot again")
             same = failed["state"]["same_element"]
             self.assertEqual({**same, "ref": None}, {"ref": None, "role": "link", "name": "Bookmarks"})
             self.assertIn(f'The same link "Bookmarks" here is {same["ref"]}; retry with it.', failed["hint"])

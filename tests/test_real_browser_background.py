@@ -36,6 +36,8 @@ class _Site(BaseHTTPRequestHandler):
               <input id="field" onkeydown="if(event.key==='ArrowDown') this.nextElementSibling.textContent='Down'">
               <span></span><button id="preview" onclick="document.querySelector('output').textContent =
               document.querySelector('input').value; setTimeout(() => document.getElementById('ready').hidden=false, 400)">Preview</button><output></output><div id="ready" hidden>Loaded async</div>
+              <div onclick="this.nextElementSibling.textContent='Shown'">Details</div><span id="details"></span>
+              <div class="cm-content" contenteditable="true">Original document</div>
               <form action="/sent"><button id="send" type="submit">Send</button></form>
               <div style="height:3000px"></div>"""
         self.end_headers()
@@ -63,6 +65,8 @@ async def call(client, name, **args):
 class RealBackgroundTests(harness.RealBrowserTestCase):
     variant = "signed"
     extension_id = harness.EXTENSION_ID
+    # The idle countdown starts before headless Zen has launched and loaded its add-on.
+    idle_seconds = 20
     BRIDGE_ENV = {"KITSUNE_BACKGROUND_ONLY": "1", "KITSUNE_DENIED_DOMAINS": "blocked.test"}
 
     @classmethod
@@ -78,7 +82,7 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
                                      "noScreenshots": ["localhost"],
                                      "requireAccount": {"127.0.0.1": {"google": "test@example.org"}}}))
         cls.BRIDGE_ENV = {**cls.BRIDGE_ENV, "KITSUNE_BACKGROUND_POLICY": str(rules),
-                          "KITSUNE_BRIDGE_IDLE_TIMEOUT": "6"}
+                          "KITSUNE_BRIDGE_IDLE_TIMEOUT": str(cls.idle_seconds)}
         with patch.object(harness, "REPO", Path(temp.name)), patch.object(harness, "EXTENSION_ID", cls.extension_id):
             super().setUpClass()
 
@@ -128,13 +132,11 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
             self.assertEqual(blocked.get("code"), "domain_not_allowed", blocked)
             self.assertEqual((await call(first, "open", url="https://file-blocked.test/"))["code"], "domain_not_allowed")
             if self.variant == "signed":
-                # Longer than the private bridge's test idle deadline, with no status polling.
-                await asyncio.sleep(7.2)
-                self.assertIsNone(self.bridge.process.poll())
-                self.assertEqual((await call(first, "status"))["access_policy"], "configured")
                 restricted = await call(first, "open", url=origin.replace("127.0.0.1", "localhost") + "/shop")
+                self.assertIn("tabId", restricted, restricted)
                 target = restricted["tabId"]
-                self.assertIn("Guest", (await call(first, "read", tab_id=target))["snapshot"])
+                guest = await call(first, "read", tab_id=target)
+                self.assertIn("Guest", guest.get("snapshot", ""), guest)
                 for name, args in (("fill", {"selector": "#field", "value": "no"}),
                                    ("key", {"selector": "#field", "key": "ArrowUp"}), ("screenshot", {})):
                     self.assertEqual((await call(first, name, tab_id=target, **args))["code"], "site_restricted")
@@ -150,6 +152,12 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
             opened = await call(first, "open", url=origin + "/shop")
             self.assertTrue(opened.get("ok"), opened)
             tab = opened["tabId"]
+            if self.variant == "signed":
+                # Leave an owned tab idle past the deadline. Verify the same session still owns
+                # it and the second client stays locked out after the pause.
+                await asyncio.sleep(self.idle_seconds + 1.2)
+                self.assertIsNone(self.bridge.process.poll())
+                self.assertEqual((await call(first, "status"))["access_policy"], "configured")
             if self.other_space:
                 self.assertTrue(self.parent(f"""return tracker.getTab({tab}).getAttribute('zen-workspace-id') === win.alt
                   && win.gZenWorkspaces.activeWorkspace === win.oldId;"""))
@@ -175,11 +183,20 @@ class RealBackgroundTests(harness.RealBrowserTestCase):
                              ("click", {"selector": "#preview"}), ("wait", {"text": "Loaded async"}),
                              ("wait", {"text_gone": "Guest"}), ("scroll", {"direction": "down"})):
                 reply = await call(first, op, tab_id=tab, **args)
-                self.assertNotIn("error", reply, reply)
+                self.assertNotIn("error", reply, (op, reply))
             part = await call(first, "read", tab_id=tab, view="text", selector="#selected")
             self.assertEqual(part.get("text", "").strip(), "blue", part)
             text = await call(first, "read", tab_id=tab, view="text")
             self.assertIn("draft123", text.get("text", ""), text)
+            # Exercise the 0.9.3 selector fallback and editor guard through the restricted MCP API.
+            clicked = await call(first, "click", tab_id=tab, selector='role=button[name="Details"]')
+            self.assertNotIn("error", clicked, clicked)
+            details = await call(first, "read", tab_id=tab, view="text", selector="#details")
+            self.assertEqual(details.get("text", "").strip(), "Shown")
+            refused = await call(first, "fill", tab_id=tab, selector=".cm-content", value="replacement")
+            self.assertEqual(refused.get("code"), "not_editable", refused)
+            editor = await call(first, "read", tab_id=tab, view="text", selector=".cm-content")
+            self.assertEqual(editor.get("text", "").strip(), "Original document")
             held = await call(first, "click", tab_id=tab, selector="#send")
             self.assertEqual(held.get("code"), "needs_user", held)
             self.assertNotIn("confirmToken", json.dumps(held))

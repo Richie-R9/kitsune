@@ -10,27 +10,30 @@ work in your own background tabs, read any tab, and leave the user's view where 
 
 - `browser_run_python` does the browsing: reads, actions, waits, tabs and screenshots.
 - `browser_tabs` with `action: "request"` asks the user to hand over one of their tabs.
-- `browser_recover` is for when a script cannot go on. It may be missing from the tool list
-  until a result needs it; call it when a hint names it.
+- `browser_recover` may only appear when a script stops. Call it when a hint names it.
 
-Without `browser_run_python` in your tool list (`KITSUNE_SCRIPTING=0`), use the listed tools;
-this guide does not apply.
+Without `browser_run_python` (`KITSUNE_SCRIPTING=0`), use the listed tools instead of this guide.
 
 ## Scripts
 
-`browser_run_python(code, timeout=30)` runs trusted local Python, not a sandbox. It supplies:
-
-- `browser`, the API. Don't call `kitsune.connect()`.
-- `tab`, the current tab, else the tab the user is viewing (`None` with several windows).
-- `time`, `re` and `json`, already imported.
+`browser_run_python(code, timeout=30)` runs trusted local Python, not a sandbox. Use the supplied
+`browser`, not `kitsune.connect()`. `tab` is the current tab, else the tab the user is viewing
+(`None` with several windows). `time`, `re` and `json` are preloaded. Try `help(tab.query)`.
 
 Each call starts with fresh variables; tabs persist. Keep tab ids and get a tab again with
 `browser.tab(tab_id)`. Return data with `print(...)` or a JSON-compatible `result`: 16,000 bytes
 in all. Filter in Python and return only what the next step needs. Output over the limit is cut
 (`truncated: true`); a match missing from cut output is not missing from the page.
 
-A script makes at most 100 browser calls, with a 30 s default deadline (120 s max).
-`help(tab.query)` prints a method's signature; check it instead of guessing arguments.
+100 browser calls, 30 s by default (120 s max). Reserve the next page's cost (here 2 calls and 5 s).
+Print small rows or update `result` as you go; other locals are lost. In your own tab:
+
+```python
+for i in range(start, len(urls)):  # start = 0; resume at the last printed index in the same list
+    if browser.calls_left < 2 or browser.seconds_left < 5: break
+    tab.navigate(urls[i])
+    print(json.dumps([i + 1, tab.text()[:20]]))  # next index, sample
+```
 
 ## Look, act, verify
 
@@ -47,15 +50,15 @@ read a known region or a bounded list first, then snapshot the section you found
 **Act.** Targets are refs (`e12`), CSS, or `text=` and `role=` selectors. A write needs exactly
 one match, else `ambiguous_target`; `first=True` takes the first. `fill` replaces a value,
 `type` appends. Other actions: `click`, `fill_form`, `select_option`, `check`, `press`, `hover`,
-`scroll`, `navigate`, `back`.
+`scroll`, `navigate`, `back`. Of these, `scroll`, `fill_form` and `back` return no snapshot.
 
-**Verify.** An action returns what it changed, with refs, in `r['snapshot']`. `ok: True` only
-means the action was dispatched. Pass `expect={"text": "Saved"}` to fail with
-`outcome_not_observed` when the effect doesn't appear, or wait for it:
+**Verify.** An action waits for the page's first reaction and returns what changed, with refs, in
+`r['snapshot']`: read that before you sleep. `ok: True` only means the action was dispatched.
 
 ```python
-r = tab.click("e15")
-tab.wait_for(text="Order placed", timeout=10000)   # raises TimedOut
+r = tab.click("e15")     # with expect={"text": "Saved"}: outcome_not_observed when it doesn't show
+if "Order placed" not in r.get("snapshot", ""):        # what comes later: wait for it, don't sleep
+    tab.wait_for(text="Order placed", timeout=10000)   # raises TimedOut
 ```
 
 A ref dies when the page loads another document. Use the refs in `navigate`'s `r['snapshot']`, or
@@ -63,8 +66,7 @@ take a new snapshot, after `stale_ref`.
 
 ## Group actions whose targets you know
 
-One script can fill a form and submit it when you have already seen every field. Return the
-observation the next decision needs:
+Once you've seen every field, fill and submit in one script. Return what you need to decide next:
 
 ```python
 tab.fill("e12", "Ada")
@@ -73,10 +75,8 @@ r = tab.click("e15")
 result = r["snapshot"]
 ```
 
-A script that prints nothing and sets no `result` returns its last action's snapshot. Don't act
-on targets you have not seen: look first, in a separate call. Calls in one script run one at a
-time, threads included; `browser.parallel(sequences)` works on several tabs at once
-(`help(browser.parallel)`).
+No print or `result` returns the last action's snapshot. Inspect unknown targets in a prior call.
+Threads run serially. For independent reads on your own tabs, see `help(browser.parallel)`.
 
 ## Tabs
 
@@ -112,11 +112,11 @@ On your own tabs, the user's input pauses writes with a retryable `user_active`.
 ## When a script stops
 
 A failed read or wait raises `KitsuneError` or `TimedOut`, which a script can catch. Any other
-failed call stops the script, even if caught, and so does a call that needs the user or that
-policy refuses. Printed output up to the stop is returned.
+failed call stops the script, even if caught: `wait_for` a target that may be missing first. So
+does a call that needs the user or that policy refuses. Printed output up to the stop is returned.
 
 - Earlier writes stay applied. Observe the page and run only the remaining work; never replay
-  the script.
+  the script. After a client error with no reply (an MCP timeout), read `browser.last_script`.
 - Follow the error's `hint`. Branch on its `code`. `retryable: false` means a write may have
   taken effect: check the page before repeating it.
 - An approval stop's `failed_operation.recovery_tool` names a tool: call `browser_recover` with

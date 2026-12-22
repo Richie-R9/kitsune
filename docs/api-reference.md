@@ -182,7 +182,9 @@ page until the bridge command times out.
 A write action's CSS selector must name one element (#134). When it matches more
 than one actionable element, the action fails with `ambiguous_target`
 (`retryable: false`) and nothing is dispatched; `state.candidates` lists up to 5
-of them (`ref`, `role`, `name`) and `state.matches` counts them. Pass a candidate's
+of them (`ref`, `role`, `name`) and `state.matches` counts them. When candidates share
+both role and name, `context` may give a distinguishing row or section label (up to 60 characters).
+Pass a candidate's
 `ref`, a more specific selector, or `first: true` (`"first": true` on the bridge
 endpoint or batch command) to act on the first match as before. This is an
 intended behavior change: these actions used to act on the first match silently.
@@ -293,7 +295,8 @@ keypress applies the key's default edit itself (#267), unless the page cancels
 `keydown`, `keypress` (fired for a typed character and Enter) or `beforeinput`: a
 character or Space types at the caret, replacing a selection; Backspace/Delete remove
 the selection or the character before/after the caret; arrows, Home and End move the
-caret, and with Shift extend the selection; Control/Meta+A selects all. Words are
+caret, and with Shift extend the selection; Control/Meta+A selects all except in
+[CodeMirror 6](#post-apifill), where the whole document may not be in the DOM. Words are
 Alt+arrow/Backspace/Delete on macOS and Control+ them elsewhere; on macOS
 Meta+Left/Right/Backspace/Delete reach the line boundary and Meta+Up/Down the
 whole text, elsewhere Control+Home/End. Up/Down move between a textarea's own lines
@@ -363,6 +366,20 @@ from, so retry with its ref only if it is the element you meant. With no or seve
 elements, a page listing a readable cross-origin frame, or no answer within 2 s, the error
 is unchanged.
 
+A ref can fail as `element_removed` because the page rendered that part again without loading
+another document, as a single-page app does with a sidebar or a list: the node is gone and
+another one stands in its place (#778). If a snapshot line listed the ref and the page now lists
+exactly one element with that line's role and name, under the same lines as the removed one was
+(each ancestor line's role and name, up to the top of the page), `state.same_element` is
+`{ref, role, name}` for that element and the hint names it:
+`The page lists one button "Inbox" where it was: e14; retry with it if it is the element you meant.`
+Nothing is sent to that element, and a script does not follow it: it is another node, so you
+decide. The error is unchanged when no element or several have that role and name, when the one
+that has them is elsewhere on the page (a `button "Delete"` that is now only in a dialog), when
+a line above it has another name (`navigation "Inbox (3)"` became `"Inbox (2)"`), for a ref
+inside a cross-origin frame, and in the cases above. A ref that only a scoped snapshot listed is
+compared up to that snapshot's scope, and the scope's own line is never offered.
+
 A `browser_run_python` script follows one such ref instead of failing: a link's ref from the
 tab's own earlier document, on a tab the client owns that no user handed over, when that one
 element is a link with the same destination (a web URL; not an empty or `#` href). The action
@@ -396,7 +413,8 @@ Recovering without repeating a consequential action:
   (unknown/unissued alias) and `other_document`. Observe the intended tab/document
   again and select its current node; do not infer that a replacement is the old node.
   An `other_document` error's `state.same_element`, when present, already names the one
-  element there with the same role and name.
+  element there with the same role and name; an `element_removed` error's names the one
+  that is where the removed element was.
   Newer observations alone do not cause stale refs; no `latestObservation` or
   `currentRef` substitution is needed or returned.
 - To get refs after a successful write, use its `snapshot`/`target_ref` (with
@@ -414,10 +432,17 @@ content injection. Unobserved detach-and-reinsert of the same node is not tracke
 
 #### Post-action snapshots
 
-A successful `browser_click`, `browser_type` (`type`/`fill`), `browser_select_option`,
-`browser_check`, `browser_keypress` or `browser_hover` returns a delta: `snapshot_delta: true` and a
+A successful `browser_click` (also a double-click, `browser_double_click`), `browser_type`
+(`type`/`fill`), `browser_select_option`, `browser_check`, `browser_keypress`, `browser_hover` or
+`browser_drag` returns a delta: `snapshot_delta: true` and a
 `snapshot` with only the lines the action changed, in document order under their
-ancestors. Right before acting, the content script records the page's snapshot lines;
+ancestors. A double-click and a drag return one like a click (#774): a page reacts to them a
+moment later too, and a drag's target is what was dragged. A scroll
+(`browser_scroll`) returns no snapshot and waits for nothing, so that scrolling again and again
+stays quick; read what it brought into view with a snapshot or a wait. Nor do `browser_form_fill`,
+`browser_focus` and `browser_blur` return one.
+
+Right before acting, the content script records the page's snapshot lines;
 afterwards the delta lists the acted-on target and every line that record lacks: new or
 newly shown elements (an opened menu's options, a toast, autocomplete suggestions) and
 elements whose name, value or state changed. A popup the action opened is listed even when
@@ -615,7 +640,7 @@ only `error`. MCP tools return these failures with `isError: true` (see
 | `code` | Meaning | `retryable` |
 |---|---|---|
 | `not_found` | No element matches the selector (also `No target`, `from/to element not found`; a scoped `browser_snapshot`/`browser_dom` reports `Selector not found: …` with `state.selector`); after an [actionability wait](#actionability-wait), `state` has `timeoutMs` and `elapsed`. When the selector names a tag no element has but elements carry as their ARIA role (`article` for `role="article"`, as snapshots print it), the `hint` names `[role=article]` and `role=article` (#628). When a CSS selector reads a snapshot's `action` or `testid` state as an attribute (`button[action="/bookmark/t833"]`, `[testid="retweet-post-t833"]`), the `hint` names the selector that matches: `form[action="/bookmark/t833"] button` (with `*=` when the form's `action` also holds a query) or `[data-testid="retweet-post-t833"]` (#653), unless exactly one element is what it means, which is then used (#670, see [Snapshots](#browser_snapshottab_idnone-selectornone-refnone-max_depthnone-textfalse)); `browser_query` adds that `hint` to an empty result | true |
-| `not_editable` | A native field targeted by fill, type, editable-content or form-fill is readonly or disabled (including a disabled fieldset). `state.reason` is `readonly` or `disabled`; `state.tag` names the resolved field, including inside shadow roots. Nothing was focused, changed or dispatched for that field. Use the page's own control, such as its date picker, or an editable field. Earlier successful fields/operations remain completed | false |
+| `not_editable` | A native field targeted by fill, type, editable-content or form-fill is readonly or disabled (including a disabled fieldset). `state.reason` is `readonly` or `disabled`; `state.tag` names the resolved field, including inside shadow roots. Nothing was focused, changed or dispatched for that field. Use the page's own control, such as its date picker, or an editable field. `codemirror_document` means a [whole-document operation](#post-apifill) was refused in CodeMirror 6. Earlier successful fields/operations remain completed | false |
 | `value_rejected` | Fill, type or form-fill wrote a value a `date`, `time`, `datetime-local`, `month`, `week`, `number`, `range` or `color` input did not keep (`05/03/2026` in a date input reads back as `""`; a range clamps; a color falls back). `state` has `type`, `expected_format`, `written`, the field's `value` (its previous value, put back) and `min`/`max`/`step` when set. No event was dispatched. A value the field keeps but that breaks its `min`/`max`/`step` is not an error: the result has `invalid: {reason, value, min, max}` (`reason` is `rangeUnderflow`, `rangeOverflow` or `stepMismatch`) and a `hint`. Snapshots list these inputs as `textbox "Departure" [type=date min=2026-04-01 max=2027-04-01 value=""]` | false |
 | `not_fillable` | `browser_type` (`type`/`fill` modes) or a `browser_form_fill` key found no field to write. The target is not a field (`fill` and `browser_form_fill`: input, textarea or select; `type`: input, textarea or `contenteditable` region) and has none in its open or closed shadow roots, searched through nested hosts up to 8 roots deep (`fill` and `browser_form_fill` also look in its light DOM). Nothing was written. `state.tag` is the target's tag; `state.reason` is `no_field`, or `shadow_depth` when its shadow roots nest deeper than 8. On an ARIA slider or spinbutton (`state.role`) that `fill` cannot step (no numeric `aria-valuenow`), that `type` mode targets, or that a `browser_form_fill` key names, the hint names the keyboard alternative (click it to focus it, then arrow keys with `browser_press_key` `repeat`), and for `type` and `browser_form_fill` on a slider with `aria-valuenow` also `fill` | true |
 | `value_not_reached` | `fill` on an ARIA slider or spinbutton did not make `aria-valuenow` the value (see [`/api/fill`](#post-apifill)). `state` has `role`, `value` (where it stopped), `target`, `min`, `max`, `keys` and `reason`: `out_of_range` (the value is outside `aria-valuemin`/`aria-valuemax`; nothing was pressed), `stepped_past` (its steps skip the value), `stuck` (it stopped moving: at an end, disabled, ignoring synthetic keys, or rendering only on an animation frame), `moved_away` (its arrow keys moved it away from the value and the other arrow keys did not move it), `key_limit` (1,000 keys) or `time_limit` (20 s). Also a check of an element with role `checkbox`, `switch` or `radio` whose `aria-checked` is not the requested state afterwards (see [`/api/check`](#post-apicheck)): `state` has `role`, `checked` (`aria-checked` now), `target`, `clicked` and `reason`: `unchanged` (the click left it as it was), `other_state` (it changed to another state), `replaced` (the page replaced the element) or `radio` (unchecking a selected radio; nothing was clicked) | true for `out_of_range` and `radio`, else false |
@@ -632,7 +657,7 @@ only `error`. MCP tools return these failures with `isError: true` (see
 | `key_denied` | `browser_trusted_press_key` was asked for a chord that closes, quits or leaves the browser (`Meta+Q`, `Meta+W`, `Meta+Tab`, ...); nothing was pressed | false |
 | `not_actionable` | An [actionability wait](#actionability-wait) timed out on a target that exists but never rendered (`state.reason: "not_rendered"`, `timeoutMs`, `elapsed`); nothing was dispatched | true |
 | `unsupported_selector` | Unsupported/invalid syntax was rejected before dispatch (see [Target selectors](#target-selectors)); `state.selector` echoes the selector and `hint` names that method's accepted forms. Actions, scoped snapshots, element screenshots and element waits use the shared target resolver; query rejects invalid native CSS without accepting the resolver's extended forms | false |
-| `stale_ref` | The ref is no longer valid; `state.reason` is `element_removed`, `not_in_snapshot` (unknown/unissued ref), or `other_document` (the tab navigated, or the ref came from another tab; `state.same_element` then names the one element there with the ref's role and name, if exactly one) | true |
+| `stale_ref` | The ref is no longer valid; `state.reason` is `element_removed` (`state.same_element` then names the one element with the ref's role and name where the removed one was, if exactly one), `not_in_snapshot` (unknown/unissued ref), or `other_document` (the tab navigated, or the ref came from another tab; `state.same_element` then names the one element there with the ref's role and name, if exactly one) | true |
 | `navigating` | The tab is loading: a `not_found`/`stale_ref` while loading (`state.cause`), or the page unloaded while handling the command. Also a page that refused the content script within 5 s of a wake or reload without an error status, or whose 2xx response arrived only while the command waited for it: it may be an old document about to be replaced | true before dispatch; false for writes after |
 | `tab_closed` | The target tab no longer exists | true |
 | `tab_unloaded` | The tab is discarded and its page cannot be reached; use `browser_wake_tab`. Reads wake it themselves (#449), so writes report it | true |
@@ -2860,6 +2885,18 @@ reported as buttons; their children remain discoverable. Explicit roles and nati
 controls are preserved. Custom controls use explicit labels/title/alt, then direct
 text; subtree text is used only when at most 80 characters and five elements long.
 
+An element that is only clickable (a click handler, a `tabindex`) and no such wrapper is listed
+as `button "name"` although it has no button role, as is a clickable image or table cell, whose
+own role is another. `role=button[name=…]` matches elements with the role; when none matches, it
+names the elements a snapshot lists as `button` without it, by the name their line prints (#773),
+so the line an agent read acts on its element: `<div onclick=…>Artist</div>` is
+`button "Artist" [ref=e7]` and `role=button[name="Artist"]` clicks it. Every action or read that
+resolves a selector uses it, and the result adds `listed_as_button: true`. An element with the
+role keeps the selector to itself (a `<button>Like</button>` beside a clickable `<div>Like</div>`
+is the only match), several listed elements with the name are `ambiguous_target` like several
+buttons, and an element no snapshot lists as a button, such as a focusable wrapper, is not
+matched. `browser_query` reads its selector as CSS and is unchanged.
+
 A `<button>` is named by its `aria-label`, label or text, the name `role=button[name=…]` matches,
 and keeps its `value` as a state (`button "Delete" [ref=e5] [value="delete"]`); an
 `<input type=button|submit|reset>` is named by its value (#649). A button's `value` is left out
@@ -3150,7 +3187,7 @@ Replaces `browser_fill` and `browser_set_editable_content`.
 | Mode | Behavior | Bridge endpoint |
 |---|---|---|
 | `type` | Input/textarea append; contenteditable inserts at caret (end if outside); `clear=True` replaces | `/api/type` |
-| `fill` | Always replace the field value with native setter and input/change events; ignores `clear` | `/api/fill` |
+| `fill` | Replace the field or editor value; ignores `clear` (see [CodeMirror 6 exception](#post-apifill)) | `/api/fill` |
 | `editable` | Contenteditable inserts at caret (end if outside); input/textarea append; `clear=True` replaces | `/api/set-editable-content` |
 
 Input/textarea `type` and `editable` append to the value regardless of selection; use
@@ -3875,7 +3912,7 @@ absence of `browser_diagnostics` is not a successful build comparison.
 ### GET /api/version
 Bridge and extension version info.
 ```json
-{ "bridge": "0.9.2", "api": "1", "extension_connected": true, "extension_version": "0.9.2", "extension_build": "dev", "extension": 25 }
+{ "bridge": "0.9.3", "api": "1", "extension_connected": true, "extension_version": "0.9.3", "extension_build": "dev", "extension": 25 }
 ```
 
 ## Page data (GET)
@@ -4205,6 +4242,13 @@ roots of hosts nested inside it, up to 8 roots deep (closed roots through Firefo
 `/api/form-fill` key cannot reach a field, the result is a `not_fillable`
 [action error](#action-errors).
 
+CodeMirror 6 may mount only part of a document in its `.cm-content` editing host. A DOM
+selection cannot guarantee a whole-document edit. On that host, `/api/fill` (even an empty
+value), `/api/type` and `/api/set-editable-content` with `clear: true`, and synthetic Select All
+are refused before focus or event dispatch with `not_editable`, `state.reason: codemirror_document`
+and `retryable: false`. Use a whole-document control the page provides, not a clear-and-retype
+sequence. This restriction does not apply to ordinary `contenteditable` editors.
+
 An ARIA slider or spinbutton (`role=slider`/`spinbutton` with a numeric `aria-valuenow` and
 no native field) has no value to assign, so `/api/fill` sets it with keys, in the page, in
 one request (#311): it focuses the target and presses `Home` or `End` when the value is
@@ -4354,6 +4398,54 @@ The Chrome build installs them from its main-world script (not checked in a real
 page that checks `event.isTrusted` still ignores synthetic input; for that, use
 [`browser_trusted_drag`](#browser_trusted_dragselector-to_selector-tab_idnone-steps10-firstfalse) (macOS).
 
+### POST /api/markdown
+`{ "selector": "main" }`, `{ "ref": "e12" }` or no target for the page; `"lines": true` with a target
+for an editor's lines.
+
+Returns `{ "markdown": "...", "length": N }`, cut at 80,000 characters (`truncated`). An `<input>` or
+`<textarea>` target reads as its exact value (#629).
+
+**An editor's lines (#777):** with `"lines": true` and a target, an editor with preformatted text
+reads as its lines. That is an editable element whose `white-space` is `pre`, `pre-wrap` or
+`break-spaces`, such as CodeMirror's `.cm-content`; the target may also be a part of one, or an
+element that holds one (`.cm-editor`). `markdown` is then the lines joined by `\n`, each as it
+is: indentation, trailing spaces and blank lines are kept. A block element or a `<br>` ends a
+line, and a block that holds only a `<br>` is an empty line. The reply adds `editor`:
+
+```json
+{ "markdown": "import os\n    if value:\n        return value", "length": 44,
+  "editor": { "lines": 3, "partial": true, "above": 0, "below": 77, "runs": [[1, 1], [41, 2]] } }
+```
+
+Without `lines`, and for a target that is no such editor, the reply is Markdown as for any
+other element and has no `editor`: rich-text editors are preformatted too, so the style alone
+does not make a read one of lines.
+
+An editor of a long file mounts only the lines in view and stands in for the rest with empty
+blocks of their height (CodeMirror's `.cm-gap`). `partial: true` says that the page holds part
+of the file. Each block counts as the lines of the median line's height that fit in it, which
+gives every line its number in the file, from 1: `runs` is `[first number, count]` for each
+stretch of lines with no block among them. CodeMirror keeps the line with the cursor mounted
+when it is out of view, so a read is often line 1, a block, then the lines in view. `above`
+and `below` count the lines before the first line read and after the last. An editor that
+holds all of its text has only `lines`.
+
+`estimated: true` says that the numbers may be wrong:
+
+- the editor's `white-space` is not `pre`, so lines can wrap and a block's height is not a count
+  of lines;
+- the editor is not displayed, so nothing has a height (`partial` without `runs`);
+- the editor shows something in place of text, as a folded block or the middle of a very long
+  line. That is an element inside the editor that is not editable. Its text is not the file's
+  and is left out; unless it is `aria-hidden`, as a placeholder is, it is counted in `replaced`.
+
+`POST /api/query` adds `editor` when its rows are lines of such an editor and
+lose something by it: `trimmed` when the `text` field took a row's indentation, and the
+coverage above when the rows are the editor or its lines and the editor is `partial`. An
+editor with sensitive text (see [Sensitive-field redaction](#sensitive-field-redaction)) is
+not read as lines. An editor that draws its lines outside an editable element, such as Monaco,
+is not recognized.
+
 ### POST /api/find
 `{ "query": "search text" }` or `{ "selector": "a.link" }`
 
@@ -4365,6 +4457,21 @@ A query that is not a matching CSS selector is split into words (filler words su
 "dropdown", "search bar"), with more for matching every word and for the whole query or
 a quoted part as a phrase. Only matching elements are returned, best first; when nothing
 matches, the reply is `{ "results": [], "hint": "..." }`.
+
+A field is also matched by its label (#779): what names it in a snapshot (a `<label>`,
+`aria-labelledby`, `aria-label`), else its caption. A caption is the text, `aria-label` and
+`title` of the wrappers that hold the field and no other control, up to 40 characters, as in a
+design tool's sidebar that shows `Width` beside an unnamed field labelled `W`. A field's result
+carries that `label` (`"label": "Width W"`, cut at 80 characters), since an input has no text of
+its own and a select's text is its options, and it ranks above the caption's own element.
+Nested matches are listed once: of elements that are not controls, one that holds another match
+of as many words is left out, so a caption is its innermost element and not also each wrapper
+that repeats its text. A wrapper stays when it matches more of the query than anything inside
+it, or has text of its own beside its children. Text inside a matching button, link, tab,
+option or other control named by its content is that control when it is at least half of the
+control's text (a button's inner `span`); the heading of a dialog and the paragraphs of a
+focusable wrapper are listed as themselves. A query that is a matching CSS selector returns
+every match as before.
 
 ### POST /api/js
 `{ "code": "document.title" }`

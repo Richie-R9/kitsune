@@ -4,14 +4,21 @@ Opt-in and built on tests/real_browser_harness.py, which documents how to run it
 reacts to an action a moment later, as the pages in #348 do: a confirmation inside an open
 shadow root, a debounced autocomplete list, a status line after a slow request. The agent's
 tabs are hidden, where Firefox delays page timers to at least 1 s.
+#774: a double-click and a drag return such a delta too; a scroll returns none and does not wait.
 """
+import asyncio
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 import re
+import textwrap
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlparse
 
+from kitsune import script_runner
 import real_browser_harness as harness
+from test_real_browser_unnamed_controls import _SuiteBridge
 
 PAGES = {
     # ui-shadow: the newsletter form is in an open shadow root; the confirmation follows the click.
@@ -64,6 +71,53 @@ for (const option of document.querySelectorAll('[role=option]')) option.onclick 
 </script>""",
     "/still": """<!doctype html><title>still</title><button onclick="void 0">아무 일 없음</button>
 <form><label>이메일 <input name=email></label><label><input type=checkbox name=weekly> 주간 소식</label></form>""",
+    # #774: a row that opens its editor a moment after a double-click, as a file list renames.
+    "/rename": """<!doctype html><meta charset="utf-8"><title>rename</title><ul><li id=row>Draft</li></ul><script>
+const row = document.getElementById('row');
+row.ondblclick = () => setTimeout(() => { row.innerHTML = '<input aria-label="Rename" value="Draft">'; }, 250);
+</script>""",
+    # #774: a board whose column takes the dropped card a moment after the drop, and says so.
+    "/board": """<!doctype html><meta charset="utf-8"><title>board</title>
+<ul id=todo aria-label="To do"><li id=card draggable=true>Task A</li></ul>
+<ul id=done aria-label="Done" style="min-height: 40px"></ul><p id=moved role=status></p><script>
+const done = document.getElementById('done');
+done.ondragover = event => event.preventDefault();
+done.ondrop = event => { event.preventDefault(); setTimeout(() => {
+  done.append(document.getElementById('card'));
+  document.getElementById('moved').textContent = 'Task A moved to Done';
+}, 250); };
+</script>""",
+    # #781: an order the page acknowledges at once and confirms after the settle wait has ended.
+    "/order": """<!doctype html><meta charset="utf-8"><title>order</title><button>Place order</button>
+<p id=state role=status></p><script>
+document.querySelector('button').onclick = () => {
+  setTimeout(() => { document.getElementById('state').textContent = 'Order received'; }, 250);
+  setTimeout(() => { document.getElementById('state').textContent = 'Order placed'; }, 3000);
+};
+</script>""",
+    # #781: a virtualized list: of 40 rows only those in view are in the page, rendered a moment
+    # after a scroll.
+    "/virtual": """<!doctype html><meta charset="utf-8"><title>virtual</title>
+<div id=list style="height: 300px; overflow: auto"><ul style="position: relative; height: 1200px; margin: 0; padding: 0"></ul></div>
+<script>
+const box = document.getElementById('list'), rows = box.firstElementChild;
+// ?keep=12 keeps that many rows above the view in the page, as a list with overscan does.
+const keep = +new URLSearchParams(location.search).get('keep') || 0;
+const render = () => {
+  const top = Math.floor(box.scrollTop / 30), first = Math.max(0, top - keep), last = Math.min(40, top + 12);
+  rows.innerHTML = Array.from({ length: last - first }, (_, i) =>
+    `<li style="position: absolute; top: ${(first + i) * 30}px; height: 30px; list-style: none">Item ${first + i + 1}</li>`).join('');
+};
+render();
+box.addEventListener('scroll', () => setTimeout(render, 200));
+</script>""",
+    # #774: a list that adds rows a moment after it is scrolled to its end.
+    "/feed": """<!doctype html><meta charset="utf-8"><title>feed</title>
+<ul id=items style="margin: 0; padding: 0"><li style="height: 3000px">Row 1</li></ul><script>
+addEventListener('scroll', () => setTimeout(() => {
+  if (!document.getElementById('more')) document.getElementById('items').insertAdjacentHTML('beforeend', '<li id=more>Row 2</li>');
+}, 250), { once: true });
+</script>""",
 }
 SLOW_MS = 900
 # Well past the 4 s a delta waits for pending requests.
@@ -197,6 +251,114 @@ class RealBrowserActionSettleTests(harness.RealBrowserTestCase):
         self.assertIn(f'textbox "이메일" [ref={email}] [value="a@b.example"]', last["snapshot"])
         self.assertIn(f'checkbox "주간 소식" [ref={weekly}] [value="on" checked=true]', last["snapshot"])
         self.assertEqual(last.get("target_ref"), weekly)
+
+    # -- #774: a double-click and a drag settle like a click; a scroll does not ----------------
+
+    def test_an_editor_a_double_click_opens_a_moment_later_is_in_its_delta(self):
+        tab = self.open_tab(f"{self.site.origin}/rename")
+        result, _ = self.act("/api/double-click", {"tabId": tab, "selector": "#row"})
+        self.assertIs(result.get("snapshot_delta"), True, result)
+        self.assertRegex(result["snapshot"], r'textbox "Rename" \[ref=e\d+\] \[value="Draft"\]')
+        self.assertRegex(result.get("target_ref", ""), r"^e\d+$")
+        self.assertNotIn("no_visible_change", result)
+        # The editor's ref is one the next action takes.
+        ref = re.search(r'textbox "Rename" \[ref=(e\d+)\]', result["snapshot"]).group(1)
+        self.assert_ok(self.call("/api/fill", {"tabId": tab, "ref": ref, "value": "Final"}))
+        # Without a snapshot nothing waits, as for a click.
+        tab = self.open_tab(f"{self.site.origin}/rename")
+        plain, quick = self.act("/api/double-click", {"tabId": tab, "selector": "#row", "includeSnapshot": False})
+        self.assertNotIn("snapshot", plain)
+        self.assertLess(quick, 0.5)
+
+    def test_a_card_a_drop_moves_a_moment_later_is_in_the_drags_delta(self):
+        tab = self.open_tab(f"{self.site.origin}/board")
+        result, _ = self.act("/api/drag", {"tabId": tab, "from": "#card", "to": "#done"})
+        self.assertEqual(result.get("via"), "html5", result)
+        self.assertIs(result.get("snapshot_delta"), True, result)
+        self.assertIn('text "Task A moved to Done"', result["snapshot"])
+        self.assertNotIn("no_visible_change", result)
+        # What was dragged is the delta's target, as what was clicked is a click's.
+        self.assertRegex(result.get("target_ref", ""), r"^e\d+$")
+        self.assertIn(f'- li "Task A" [ref={result["target_ref"]}]', result["snapshot"])
+
+    def test_a_scroll_returns_no_snapshot_and_does_not_wait(self):
+        tab = self.open_tab(f"{self.site.origin}/feed")
+        result, elapsed = self.act("/api/scroll", {"tabId": tab, "direction": "bottom"})
+        self.assertNotIn("snapshot", result)
+        self.assertNotIn("snapshot_delta", result)
+        self.assertLess(elapsed, 0.5, "a scroll does not wait for the page")
+        # What it loads is read with a wait, as the Python API's scroll says.
+        self.assert_ok(self.call("/api/wait-for-text", {"tabId": tab, "text": "Row 2", "timeout": 5000}))
+
+    def test_a_script_reads_a_double_clicks_and_a_drags_snapshot_and_a_scroll_has_none(self):
+        def run(tab, code):
+            return asyncio.run(script_runner.run_python(code, _SuiteBridge(self.call), tab_id=tab))
+
+        # A script that ends in a double-click returns what it changed, as one that ends in a click does.
+        renamed = run(self.open_tab(f"{self.site.origin}/rename"), "tab.double_click('#row')")
+        self.assertTrue(renamed.get("ok"), renamed)
+        self.assertEqual(renamed["result"]["last_action"], "/api/double-click")
+        self.assertIs(renamed["result"]["snapshot_delta"], True)
+        self.assertIn('textbox "Rename"', renamed["result"]["snapshot"])
+        moved = run(self.open_tab(f"{self.site.origin}/board"), "r = tab.drag('#card', '#done'); result = r['snapshot']")
+        self.assertTrue(moved.get("ok"), moved)
+        self.assertIn('text "Task A moved to Done"', moved["result"])
+        # A scroll's result has no snapshot, and a script that ends in one returns none.
+        feed = self.open_tab(f"{self.site.origin}/feed")
+        scrolled = run(feed, "r = tab.scroll('bottom'); result = ['snapshot' in r, r['ok']]")
+        self.assertEqual(scrolled.get("result"), [False, True], scrolled)
+        self.assertNotIn("result", run(feed, "tab.scroll('top')"))
+
+    # -- #781: what docs/python-api.md says about settling, as a script runs it ----------------
+
+    def test_a_script_reads_the_first_reaction_in_the_result_and_waits_for_a_later_one(self):
+        tab = self.open_tab(f"{self.site.origin}/order")
+        code = ("start = time.monotonic()\n"
+                "r = tab.click('text=Place order')\n"
+                "first = ['Order received' in r['snapshot'], 'Order placed' in r['snapshot']]\n"
+                "if 'Order placed' not in r.get('snapshot', ''):\n"
+                "    waited = tab.wait_for(text='Order placed', timeout=10000)['ok']\n"
+                "result = [first, waited, time.monotonic() - start]")
+        ran = asyncio.run(script_runner.run_python(code, _SuiteBridge(self.call), tab_id=tab))
+        self.assertTrue(ran.get("ok"), ran)
+        first, waited, total = ran["result"]
+        # The click waited for the page's first reaction, which no sleep was needed to read, and
+        # not for the one that came after its settle wait;
+        self.assertEqual(first, [True, False])
+        # that one is what the wait is for, and it returns when the text is there, not at its timeout.
+        self.assertIs(waited, True)
+        self.assertGreater(total, 2.9)
+        self.assertLess(total, 8)
+        self.assertNotIn("sleep", code)
+
+    def test_a_script_reads_a_virtualized_list_by_scrolling_and_reading_until_its_rows_differ(self):
+        # The loop of docs/python-api.md, "Virtualized lists", run as it is written there.
+        section = Path(__file__).parent.parent.joinpath("docs/python-api.md").read_text(encoding="utf-8")
+        loop = textwrap.dedent(re.search(r"```python\n(.*?)```", section.split("**Virtualized lists:**", 1)[1], re.S)[1])
+        everything = [f"Item {n}" for n in range(1, 41)]
+        # Row texts that are part of one another (Item 1, Item 11), and a list that keeps the rows
+        # above the view in the page: waiting for the first row's text to go ends neither.
+        for page in ("/virtual", "/virtual?keep=12"):
+            with self.subTest(page=page):
+                tab = self.open_tab(self.site.origin + page)
+                self.assertNotIn("Item 40", self.call("/api/page-text", {"tabId": tab})["text"])
+                ran = asyncio.run(script_runner.run_python(loop, _SuiteBridge(self.call), tab_id=tab))
+                self.assertTrue(ran.get("ok"), ran)
+                self.assertEqual(ran["result"], everything)
+                # To 300, 600 and 900 px, and a fourth scroll that does not move, which ends the loop.
+                self.assertEqual(ran["operations"]["by_route"]["/api/scroll"], 4)
+                self.assertEqual(ran["operations"].get("notable", []), [])
+        # A list longer than one script's calls: the limit keeps the rows read, and the next script
+        # goes on from where the list stands.
+        tab = self.open_tab(self.site.origin + "/virtual")
+        with patch.object(script_runner, "OPERATION_LIMIT", 6):
+            cut = asyncio.run(script_runner.run_python(loop, _SuiteBridge(self.call), tab_id=tab))
+        self.assertEqual(cut["code"], "script_operation_limit", cut)
+        self.assertEqual(cut["result"][:12], everything[:12])
+        self.assertLess(len(cut["result"]), 40)
+        rest = asyncio.run(script_runner.run_python(loop, _SuiteBridge(self.call), tab_id=tab))
+        self.assertTrue(rest.get("ok"), rest)
+        self.assertEqual(sorted(set(cut["result"]) | set(rest["result"]), key=everything.index), everything)
 
 
 if __name__ == "__main__":

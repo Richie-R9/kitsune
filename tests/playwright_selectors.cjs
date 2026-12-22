@@ -292,6 +292,24 @@ function equivalentPage() {
   return { html: h('html', {}, body), body, xpaths: [] };
 }
 
+// #773: a music player whose controls are only clickable: an inline handler inside a real
+// role=button, a tabindex, a clickable cell and two with one name; beside them a real button and
+// a div named like it, an explicit role, and a focusable toolbar that only wraps its buttons.
+function playerPage() {
+  const clickable = (tag, id, text) => Object.assign(h(tag, { id }, text), { onclick() {} });
+  const body = h('body', {},
+    h('div', { id: 'song', role: 'button', 'aria-label': 'Play song' }, clickable('div', 'artist', 'Artist')),
+    h('div', { id: 'album', tabindex: '0' }, 'Album'),
+    h('div', { id: 'queue', role: 'button' }, 'Queue'),
+    h('div', { id: 'share1', tabindex: '0' }, 'Share'), h('div', { id: 'share2', tabindex: '0' }, 'Share'),
+    h('button', { id: 'like' }, 'Like'), h('div', { id: 'like-count', tabindex: '0' }, 'Like'),
+    h('table', {}, h('tr', {}, clickable('td', 'lyrics', 'Lyrics'))),
+    h('div', { id: 'toolbar', tabindex: '0', 'aria-label': 'Toolbar' },
+      h('button', { id: 'prev' }, 'Previous'), h('button', { id: 'next' }, 'Next')),
+    h('section', { id: 'aside' }, h('p', { id: 'credit' }, 'Artist')));
+  return { html: h('html', {}, body), body, xpaths: [] };
+}
+
 // The same form inside a same-origin frame.
 function framePage(...fields) {
   const xpaths = [];
@@ -425,6 +443,57 @@ async function testPlaywrightSelectorsStayStrict() {
   }
 }
 
+// #804: only repeated role/name pairs need a label. The chosen ref acts without a new snapshot.
+async function testAmbiguousSectionAndRowLabels() {
+  const buttons = ['Add Row', 'Add Row', 'Add Row', 'Delete'].map(text => h('button', {}, text));
+  const body = h('body', {}, h('section', { 'aria-label': 'Shipping' }, buttons[0]),
+    h('section', { 'aria-labelledby': 'billing' }, h('span', { id: 'billing' }, '  Billing  details '), buttons[1]),
+    h('section', {}, h('h2', {}, 'Items'), h('div', {}, buttons[2])),
+    h('section', { 'aria-label': 'Unrelated' }, buttons[3]));
+  const send = load({ html: h('html', {}, body), body });
+  const error = await send({ action: 'click', selector: 'button' });
+  assert.equal(error.code, 'ambiguous_target', JSON.stringify(error));
+  assert.equal(error.retryable, false);
+  const candidates = error.state.candidates;
+  assert.deepEqual(candidates.map(c => c.context), ['Shipping', 'Billing details', 'Items', undefined]);
+  assert.deepEqual(clicks(buttons), [0, 0, 0, 0]);
+  assert.equal((await send({ action: 'click', selector: candidates.find(c => c.context === 'Items').ref })).ok, true);
+  assert.deepEqual(clicks(buttons), [0, 0, 1, 0]);
+  assert.equal((await send({ action: 'click', selector: 'button', first: true })).ok, true);
+  assert.deepEqual(clicks(buttons), [1, 0, 1, 0]);
+
+  const rows = Array.from({ length: 58 }, (_, i) => h('tr', {},
+    h('th', { scope: 'row' }, i === 1 ? 'B'.repeat(100) : `Item ${i}`),
+    h('td', {}, 'Private note', h('input', { type: 'password', value: 'secret' })),
+    h('td', {}, h('button', {}, 'Remove'))));
+  const table = h('body', {}, h('table', {}, ...rows));
+  const many = await load({ html: h('html', {}, table), body: table })({ action: 'click', selector: 'button' });
+  assert.equal(many.code, 'ambiguous_target');
+  assert.equal(many.state.matches, 58);
+  assert.deepEqual(many.state.candidates.map(c => c.context), ['Item 0', 'B'.repeat(60), 'Item 2', 'Item 3', 'Item 4']);
+  assert.doesNotMatch(JSON.stringify(many), /Private|secret/);
+  assert.ok(table.descendants().every(el => !el.events.length));
+}
+
+async function testAmbiguityOmitsUnsafeOrSharedContext() {
+  const add = () => h('button', {}, 'Add');
+  const body = h('body', {}, h('section', { 'aria-labelledby': 'amount' },
+    h('div', { role: 'textbox', id: 'amount' }, 'Private amount'), add()),
+    h('section', { 'aria-labelledby': 'note' }, h('textarea', { id: 'note' }, 'Private field'), add()),
+    h('section', {}, h('h2', { 'data-mask': '' }, 'Masked'), add()),
+    h('section', {}, h('h2', {}, h('select', {}, h('option', {}, 'Private choice'))), add()),
+    h('div', { role: 'row' }, h('div', { role: 'cell' }, 'Not a label'),
+      h('div', { role: 'rowheader' }, 'Safe'), add()));
+  const send = load({ html: h('html', {}, body), body });
+  const error = await send({ action: 'click', selector: 'role=button[name="Add"]' });
+  assert.equal(error.code, 'ambiguous_target', JSON.stringify(error));
+  assert.deepEqual(error.state.candidates.map(c => c.context), [undefined, undefined, undefined, undefined, 'Safe']);
+  assert.doesNotMatch(JSON.stringify(error), /Private|Masked|Not a label/);
+  const shared = h('body', {}, h('section', { 'aria-label': 'Same section' }, add(), add()));
+  const same = await load({ html: h('html', {}, shared), body: shared })({ action: 'click', selector: 'button' });
+  assert.ok(same.state.candidates.every(c => !('context' in c)));
+}
+
 async function testTextIsReadRedacted() {
   const dom = page();
   const send = load(dom);
@@ -436,6 +505,47 @@ async function testTextIsReadRedacted() {
   // Script text is not page text.
   assert.equal((await send({ action: 'click', selector: 'text=베트남', first: true })).ok, true);
   assert.deepEqual(clicks([dom.html.querySelector('script')]), [0]);
+}
+
+// #803: give the correction before the generic syntax list, without trying it.
+async function testSelectorCorrectionsAreHintsOnly() {
+  const button = h('button', {}, 'Search');
+  const body = h('body', {}, button, h('nav', {}, h('a', { href: '/next' }, 'Next')));
+  const send = load({ html: h('html', {}, body), body });
+  for (const [selector, name] of [['role=button[name=Search]', 'Search'],
+    [' role = button [ name =  Add   Row  ] ', 'Add Row'], ['role=button[name=검색]', '검색']]) {
+    const error = await send({ action: 'click', selector, first: true });
+    assert.equal(error.code, 'unsupported_selector', JSON.stringify(error));
+    assert.equal(error.retryable, false);
+    assert.equal(error.state.selector, selector);
+    assert.ok(error.hint.startsWith(`Quote the name: role=button[name="${name}"]. `), error.hint);
+  }
+  for (const selector of ['role=button[name=/Search]', 'role=button[name="Search]',
+    'role=button[name=Search][pressed]', '#missing >> role=button[name=Search]']) {
+    const error = await send({ action: 'click', selector });
+    assert.equal(error.code, 'unsupported_selector', selector);
+    assert.doesNotMatch(error.hint, /Quote the name/);
+  }
+  for (const [selector, filter] of [['text=Next', '"Next".lower() in'],
+    [' text = "Next   page" ', '== "Next page"'], ["text='Next'", '== "Next"']]) {
+    const error = await send({ action: 'query', selector, fields: ['href'] });
+    assert.equal(error.code, 'unsupported_selector', JSON.stringify(error));
+    assert.equal(error.retryable, false);
+    assert.match(error.error, /native CSS only/);
+    assert.ok(error.hint.startsWith('For links'), error.hint);
+    assert.ok(error.hint.includes('tab.query("nav a[href]", fields=["text", "href"], limit=50) if '));
+    assert.ok(error.hint.includes(filter), error.hint);
+  }
+  for (const selector of ['text=/Next/i', 'text="Next', 'text=Next >> nth=1']) {
+    const error = await send({ action: 'query', selector });
+    assert.equal(error.code, 'unsupported_selector', selector);
+    assert.doesNotMatch(error.hint, /For links/);
+  }
+  assert.ok(body.descendants().every(el => !el.events.length));
+  assert.equal((await send({ action: 'click', selector: 'role=button[name="Search"]' })).ok, true);
+  assert.deepEqual(clicks([button]), [1]);
+  const links = await send({ action: 'query', selector: 'nav a[href]', fields: ['text', 'href'], limit: 50 });
+  assert.deepEqual(links.items, [{ tag: 'a', text: 'Next', href: '/next' }]);
 }
 
 async function testUnsupportedSyntaxIsNotRetryable() {
@@ -567,6 +677,99 @@ async function testImagesMatchByAlternativeName() {
   await hoverOnly('role=img[name="Zoom in"]', 'zoom');
   assert.match(snapshot, /- button "Zoom in" \[ref=/);
   assert.doesNotMatch(snapshot, /Magnifier/);
+}
+
+// #773: a snapshot lists an element that is only clickable as `button "name"`, which has no
+// button role. role=button with that name acts on it when no element with the role matches.
+async function testRoleButtonNamesWhatSnapshotsListAsButton() {
+  const clicked = dom => [dom.html, ...dom.html.descendants()].filter(el => el.events.includes('click')).map(el => el.id);
+  const start = () => { const dom = playerPage(); return { dom, send: load(dom) }; };
+  {
+    const { dom, send } = start();
+    const snapshot = (await send({ action: 'getSnapshot' })).snapshot;
+    for (const name of ['Play song', 'Artist', 'Album', 'Queue', 'Lyrics']) {
+      assert.match(snapshot, new RegExp(`- button "${name}" \\[ref=`), snapshot);
+    }
+    assert.equal(snapshot.match(/- button "Share" \[ref=/g).length, 2, snapshot);
+    assert.equal(snapshot.match(/- button "Like" \[ref=/g).length, 2, snapshot);
+    assert.doesNotMatch(snapshot, /Toolbar/);
+    // The ref of a listed line acts on it, as before.
+    const ref = /- button "Artist" \[ref=(\w+)\]/.exec(snapshot)[1];
+    assert.equal((await send({ action: 'click', selector: ref })).ok, true);
+    assert.deepEqual(clicked(dom), ['artist']);
+  }
+
+  // The three cases of the issue: a handler inside a real button, a tabindex, an explicit role.
+  for (const [selector, id, listed] of [
+    ['role=button[name="Artist"]', 'artist', true], ['role=button[name="Album"]', 'album', true],
+    ['role=button[name="Queue"]', 'queue', false], ['role=button[name="Play song"]', 'song', false],
+    // Every form of the name, and an element whose own role is another (a cell).
+    ['role=button[name="artist"]', 'artist', true], ['role=button[name*="lbu"]', 'album', true],
+    ['role=button[name=/^Alb/]', 'album', true], ['internal:role=button[name="rtis"i]', 'artist', true],
+    ['role=button[name="Lyrics"]', 'lyrics', true], ['role=cell[name="Lyrics"]', 'lyrics', false],
+    // Inside what an earlier step matched.
+    ['#song >> role=button[name="Artist"]', 'artist', true],
+  ]) {
+    const { dom, send } = start();
+    const result = await send({ action: 'click', selector });
+    assert.equal(result.ok, true, `${selector}: ${JSON.stringify(result)}`);
+    assert.deepEqual(clicked(dom), [id], selector);
+    // The reply says the selector was read as a snapshot line, only when it was.
+    assert.equal(result.listed_as_button, listed ? true : undefined, `${selector}: ${JSON.stringify(result)}`);
+  }
+
+  // An element with the role keeps the selector to itself: the div named like it is not a match.
+  {
+    const { dom, send } = start();
+    const result = await send({ action: 'click', selector: 'role=button[name="Like"]' });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(clicked(dom), ['like']);
+    assert.equal('listed_as_button' in result, false);
+  }
+
+  // Two listed lines with one name are ambiguous, as two buttons are; nothing is dispatched.
+  {
+    const { dom, send } = start();
+    const result = await send({ action: 'click', selector: 'role=button[name="Share"]' });
+    assert.equal(result.code, 'ambiguous_target', JSON.stringify(result));
+    assert.equal(result.retryable, false);
+    assert.equal(result.state.matches, 2);
+    assert.equal(result.state.candidates.length, 2);
+    assert.equal('listed_as_button' in result, false);
+    assert.deepEqual(clicked(dom), []);
+    const first = await send({ action: 'click', selector: 'role=button[name="Share"]', first: true });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(first.listed_as_button, true);
+    assert.deepEqual(clicked(dom), ['share1']);
+  }
+
+  // Only what a snapshot lists as a button: not a focusable wrapper of buttons, text that is
+  // no control, a name no line has, or a line outside the earlier step's matches.
+  for (const selector of ['role=button[name="Toolbar"]', 'role=button[name="Credits"]',
+    '#aside >> role=button[name="Artist"]', 'role=button[name="Artist"][level=2]', 'role=link[name="Artist"]']) {
+    const { dom, send } = start();
+    const result = await send({ action: 'click', selector });
+    assert.equal(result.code, 'not_found', `${selector}: ${JSON.stringify(result)}`);
+    assert.equal(result.retryable, true);
+    assert.deepEqual(clicked(dom), [], selector);
+  }
+
+  // Reads and waits resolve the selector as the click after them does.
+  {
+    const { dom, send } = start();
+    assert.equal(await readTarget(send, dom, 'role=button[name="Album"]'), 'album');
+    const waited = await send({ action: 'waitForElement', selector: 'role=button[name="Artist"]', timeout: 0 });
+    assert.equal(waited.ok, true, JSON.stringify(waited));
+    assert.equal(waited.listed_as_button, true);
+    assert.equal((await send({ action: 'click', selector: waited.ref })).ok, true);
+    assert.deepEqual(clicked(dom), ['artist']);
+    const ambiguous = await send({ action: 'waitForElement', selector: 'role=button[name="Share"]', timeout: 0 });
+    assert.equal(ambiguous.code, 'ambiguous_target', JSON.stringify(ambiguous));
+  }
+
+  // The gallery's clickable image is listed as a button and is an img to role=: both name it.
+  await hoverOnly('role=button[name="Zoom in"]', 'zoom');
+  await hoverOnly('role=img[name="Zoom in"]', 'zoom');
 }
 
 async function testRemainingPlaywrightForms() {
@@ -877,6 +1080,11 @@ async function testMethodSelectorContractMatrix() {
     assert.equal(rejected.retryable, false);
     assert.match(rejected.hint, /CSS/);
     assert.match(rejected.hint, /tab\.query/);
+    // #780: a script passed an action's `>> nth=` chain. The hint says what a query does instead.
+    assert.match(rejected.hint, /does not resolve :has-text, text=\/role=, >> chains or snapshot refs\./);
+    // With the limit: a query lists 50 rows unless told, and an action's nth counts every match.
+    assert.equal(rejected.hint.endsWith(' For the nth match, index the rows: tab.query(css, limit=500)[n].'),
+      selector.includes('>> nth='), selector);
   }
   assert.deepEqual(clicks(dom.pages), [0, 5, 0], 'rejected forms never click');
 
@@ -1074,12 +1282,16 @@ async function testEquivalentMatchesAreOneTarget() {
 (async () => {
   await testReportedSelectorsResolve();
   await testPlaywrightSelectorsStayStrict();
+  await testAmbiguousSectionAndRowLabels();
+  await testAmbiguityOmitsUnsafeOrSharedContext();
   await testTextIsReadRedacted();
+  await testSelectorCorrectionsAreHintsOnly();
   await testUnsupportedSyntaxIsNotRetryable();
   await testPlainCssIsUnchanged();
   await testMethodSelectorContractMatrix();
   await testElementWaitsResolveActionSelectors();
   await testImagesMatchByAlternativeName();
+  await testRoleButtonNamesWhatSnapshotsListAsButton();
   await testRemainingPlaywrightForms();
   await testRefStartsChain();
   await testParentStepLeavesShadowRoot();

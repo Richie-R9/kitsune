@@ -1,6 +1,6 @@
 # Background tabs in Zen
 
-This fork adds a restricted local MCP server to Kitsune 0.9.2. The regular Kitsune commands and the original README describe the full project. Use the entry point below for background-only operation.
+This fork adds a restricted local MCP server to Kitsune 0.9.3. The regular Kitsune commands and the original README describe the full project. Use the entry point below for background-only operation.
 
 ## Using the server
 
@@ -48,7 +48,7 @@ Set `KITSUNE_BACKGROUND_POLICY` to the absolute path of a private JSON file outs
 
 ## Install and update
 
-Use the [signed 0.9.2 add-on](https://github.com/junyeong-nero/kitsune/releases/tag/v0.9.2) in one browser profile. The release XPI SHA-256 is `9705bb9f7744f1331e3b19771908eb43abd9d20f8be73f74f1f4d2608fddc449`. For controlled updates, turn off automatic updates for this extension only and review new releases regularly. Update the server and add-on together.
+Use the [signed 0.9.3 add-on](https://github.com/junyeong-nero/kitsune/releases/tag/v0.9.3) in one browser profile. The release XPI SHA-256 is `6056b26d3837482840a8021cfa94a0bb9a16a8c6617e38ade8bebe84b9501c27`. For controlled updates, turn off automatic updates for this extension only and review new releases regularly. Update the server and add-on together.
 
 From a checkout with Python 3.12 and uv, build an isolated runtime. Choose a new runtime path for each reviewed update so you can roll back.
 
@@ -59,7 +59,7 @@ uv venv --python 3.12 "$base/runtime"
 uv export --locked --no-dev --extra mcp --no-emit-project --no-emit-workspace --output-file build/background-requirements.txt
 uv pip install --python "$base/runtime/bin/python" --require-hashes -r build/background-requirements.txt
 uv build --wheel --out-dir build/release
-uv pip install --python "$base/runtime/bin/python" --no-deps build/release/kitsune_browser-0.9.2-py3-none-any.whl
+uv pip install --python "$base/runtime/bin/python" --no-deps build/release/kitsune_browser-0.9.3-py3-none-any.whl
 uv pip check --python "$base/runtime/bin/python"
 ```
 
@@ -89,7 +89,7 @@ Review changes to permissions, ownership, approvals and the local bridge before 
 uv sync --locked
 uv run --locked python -m unittest discover -s tests -p test_background.py
 KITSUNE_E2E_BROWSER=/Applications/Zen.app/Contents/MacOS/zen uv run --locked python -m unittest discover -s tests -p test_real_browser_background.py -v
-uv run --locked python scripts/build_extension.py background --zip dist/kitsune-background-0.9.2-unsigned.zip
+uv run --locked python scripts/build_extension.py background --zip dist/kitsune-background-0.9.3-unsigned.zip
 ```
 
 The browser tests use temporary profiles, a local fixture with a synthetic HttpOnly cookie and two actual MCP clients. They exercise both builds, including tab isolation, screenshots, delayed content, dropdowns, account mismatch, blocked submissions and zero tab selections during ordinary operations. On Zen the custom build also exercises a real routing rule in a disposable workspace.
